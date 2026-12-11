@@ -1,0 +1,15 @@
+{
+  "name": "news-uddan",
+  "version": "1.0.0",
+  "description": "News Uddan — खबरों की उड़ान. Automatic Hindi news website (zero dependencies).",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": ["news", "hindi", "rss", "aggregator", "lucknow", "uttar-pradesh"],
+  "author": "Made with ❤️ in Lucknow",
+  "license": "MIT"
+}

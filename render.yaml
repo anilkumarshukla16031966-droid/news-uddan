@@ -1,0 +1,15 @@
+# Render Blueprint — News Uddan
+# Ye file Render ko batati hai app kaise chalana hai.
+# Render pe jaao → New + → Blueprint → apna repo select karo → Deploy!
+services:
+  - type: web
+    name: news-uddan
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: ""
+    startCommand: node server.js
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
