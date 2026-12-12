@@ -1376,6 +1376,17 @@ ${settings.adsenseHead || ''}
     return '<div class="ph" style="background:'+style+'">📰</div>'}
   function toast(m){toastEl.textContent=m;toastEl.classList.add("show");clearTimeout(toastEl._t);toastEl._t=setTimeout(function(){toastEl.classList.remove("show")},2200)}
 
+  // copy-link buttons (data-copy)
+  document.addEventListener("click",function(e){
+    var b=e.target.closest?e.target.closest("[data-copy]"):null;
+    if(!b)return;
+    e.preventDefault();
+    var u=b.getAttribute("data-copy");
+    if(navigator.clipboard&&navigator.clipboard.writeText){
+      navigator.clipboard.writeText(u).then(function(){toast("लिंक कॉपी हो गया ✅")}).catch(function(){toast(u)});
+    } else { toast(u); }
+  });
+
   try{$("todayDate").textContent=new Date().toLocaleDateString("hi-IN",{weekday:"long",day:"numeric",month:"long",year:"numeric"})}catch(e){}
 
   function buildNav(){var html="";CATS.forEach(function(c){html+='<button class="cat'+(c.id===state.category?" active":"")+'" data-cat="'+c.id+'">'+c.label+"</button>"});
@@ -1439,7 +1450,7 @@ ${settings.adsenseHead || ''}
     $("mShareRow").innerHTML=
       '<a class="sb wa" target="_blank" rel="noopener" href="https://wa.me/?text='+t+"%20"+u+'">WhatsApp</a>'+
       '<a class="sb tg" target="_blank" rel="noopener" href="https://t.me/share/url?url='+u+"&text="+t+'">Telegram</a>'+
-      '<button class="sb" onclick="navigator.clipboard.writeText(\''+pageUrl+'\').then(function(){})">🔗 कॉपी</button>';
+      '<button class="sb" type="button" data-copy="'+esc(pageUrl)+'">🔗 कॉपी</button>';
     modal.classList.add("show");document.body.style.overflow="hidden";
   }
   function closeModal(){modal.classList.remove("show");document.body.style.overflow=""}
