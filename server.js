@@ -1971,6 +1971,7 @@ let settings = {
   adsenseHead: '', adTop: '', adInArticle: '', adSidebar: '',
   siteName: SITE_NAME, pinnedId: '',
   adTop2: '', adBottom: '',        // naye ad slots
+  adMiddle: '',                    // mobile banner (320x50)
   houseAd: '',                     // apna vigyapan / sponsor text
   adsTxt: '',                      // ads.txt ka content
   hideExternal: '1',               // '1' = doosri website ke link chhupao
@@ -2259,15 +2260,34 @@ function houseAdHtml() {
   </div>`;
 }
 
+// ---------------------------------------------------------------------------
+// ADSTERRA — atOptions wala naam sabhi ads par ek hi hona chahiye,
+// warna ek se zyada banner ek hi page par nahi chalte.
+// Isliye har slot ka script alag "window" me chalaya jata hai (iframe sandbox).
+// ---------------------------------------------------------------------------
+function wrapAdCode(code) {
+  const raw = String(code || '').trim();
+  if (!raw) return '';
+  if (/atOptions/i.test(raw)) {
+    // atOptions conflict fix — ad ko alag scope me chalao
+    const doc = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+      + '<style>html,body{margin:0;padding:0;overflow:hidden;background:transparent}</style></head><body>'
+      + raw + '</body></html>';
+    return `<iframe srcdoc="${esc(doc)}" style="width:100%;max-width:100%;border:0;height:auto;min-height:100px;display:block" scrolling="no" loading="lazy" title="ad"></iframe>`;
+  }
+  return raw;
+}
+
 function adSlot(kind) {
   // kind: top | top2 | inArticle | sidebar | bottom
   let code = '';
-  if (kind === 'top') code = settings.adTop || '';
-  else if (kind === 'top2') code = settings.adTop2 || '';
-  else if (kind === 'inArticle') code = settings.adInArticle || '';
-  else if (kind === 'sidebar') code = settings.adSidebar || '';
-  else if (kind === 'bottom') code = settings.adBottom || '';
-  const inner = code && code.trim() ? code : houseAdHtml();
+  if (kind === 'top') code = settings.adTop || settings.adMiddle || '';
+  else if (kind === 'top2') code = settings.adTop2 || settings.adMiddle || settings.adTop || '';
+  else if (kind === 'inArticle') code = settings.adInArticle || settings.adMiddle || settings.adTop || '';
+  else if (kind === 'sidebar') code = settings.adSidebar || settings.adTop || settings.adMiddle || '';
+  else if (kind === 'bottom') code = settings.adBottom || settings.adMiddle || settings.adTop || '';
+  else if (kind === 'middle') code = settings.adMiddle || settings.adBottom || settings.adTop || '';
+  const inner = code && code.trim() ? wrapAdCode(code) : houseAdHtml();
   const tall = (kind === 'sidebar') ? ' style="min-height:250px"' : '';
   return `<div class="adbox ad-${kind}"${tall}><div class="lbl">विज्ञापन</div>${inner}</div>`;
 }
@@ -2276,12 +2296,13 @@ function adSlot(kind) {
 // apna hi "sponsor" banner dikhta hai. Code daalte hi khud badal jayega.
 function moneySlot(kind) {
   let code = '';
-  if (kind === 'top') code = settings.adTop || '';
-  else if (kind === 'top2') code = settings.adTop2 || '';
-  else if (kind === 'inArticle') code = settings.adInArticle || '';
-  else if (kind === 'sidebar') code = settings.adSidebar || '';
-  else if (kind === 'bottom') code = settings.adBottom || '';
-  if (code && code.trim()) return adSlot(kind);
+  if (kind === 'top') code = settings.adTop || settings.adMiddle || '';
+  else if (kind === 'top2') code = settings.adTop2 || settings.adMiddle || settings.adTop || '';
+  else if (kind === 'inArticle') code = settings.adInArticle || settings.adMiddle || settings.adTop || '';
+  else if (kind === 'sidebar') code = settings.adSidebar || settings.adTop || settings.adMiddle || '';
+  else if (kind === 'bottom') code = settings.adBottom || settings.adMiddle || settings.adTop || '';
+  else if (kind === 'middle') code = settings.adMiddle || settings.adBottom || settings.adTop || '';
+  if (code && code.trim()) return adSlot(kind);  // adSlot khud wrapAdCode karta hai
   const sponsor = settings.houseAd && settings.houseAd.trim() ? settings.houseAd + contactBlock() : houseAdHtml();
   return `<div class="adbox ad-${kind}"><div class="lbl">विज्ञापन</div>${sponsor}</div>`;
 }
@@ -3110,7 +3131,11 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
       <div class="f"><label>&lt;head&gt; में जाने वाला code (AdSense verification)</label>
         <textarea name="adsenseHead" placeholder="&lt;script async src=&quot;...adsbygoogle.js?client=ca-pub-XXXX&quot; crossorigin=&quot;anonymous&quot;&gt;&lt;/script&gt;">${esc(settings.adsenseHead || '')}</textarea></div>
       <div class="f"><label>ऊपर का banner (home page)</label>
-        <textarea name="adTop" placeholder="&lt;div&gt;...&lt;/div&gt;">${esc(settings.adTop || '')}</textarea></div>
+        <textarea name="adTop" placeholder="&lt;div&gt;...&lt;/div&gt;">${esc(settings.adTop || '')}</textarea>
+        <div class="hint">यहाँ <b>728×90</b> वाला पूरा code paste करें — home और खबर, दोनों के ऊपर दिखेगा।</div></div>
+      <div class="f"><label>📱 नीचे का banner (320×50) — Adsterra ka code</label>
+        <textarea name="adMiddle" placeholder="&lt;script&gt;atOptions...&lt;/script&gt;">${esc(settings.adMiddle || '')}</textarea>
+        <div class="hint">अगर खाली छोड़ा तो ऊपर वाला (728×90) वाला code यहाँ भी दिखेगा।</div></div>
       <div class="f"><label>खबर के अंदर का ad</label>
         <textarea name="adInArticle" placeholder="&lt;div&gt;...&lt;/div&gt;">${esc(settings.adInArticle || '')}</textarea></div>
       <div class="f"><label>Sidebar ad (250x250 ya 300x250)</label>
@@ -3580,6 +3605,7 @@ const server = http.createServer(async (req, res) => {
         settings.adsenseHead = f.adsenseHead || '';
         settings.adsenseClient = (f.adsenseClient || '').trim();
         settings.adTop2 = f.adTop2 || '';
+        settings.adMiddle = f.adMiddle || '';
         settings.adBottom = f.adBottom || '';
         settings.houseAd = f.houseAd || '';
         settings.adsTxt = f.adsTxt || '';
@@ -3859,7 +3885,7 @@ ${settings.adsenseHead || ''}
         <h4><span class="bar"></span>स्टेटस</h4>
         <div class="muted" id="statLine">—</div>
       </div>
-      ${moneySlot('top2')}
+      ${moneySlot('middle')}
     </aside>
   </div>
 </div></main>
