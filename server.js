@@ -2704,7 +2704,6 @@ ${settings.adsenseClient ? `<meta name="google-adsense-account" content="${esc(s
       <div class="desc">${paragraphs(a.desc || '', true)}</div>
       <div class="share">
         <a class="sbtn tg" target="_blank" rel="noopener" href="https://t.me/share/url?url=${shareUrl}&text=${shareText}">Telegram</a>
-        <a class="sbtn fb" target="_blank" rel="noopener" href="https://www.facebook.com/sharer/sharer.php?u=${shareUrl}">Facebook</a>
         <button class="sbtn cp" onclick="navigator.clipboard.writeText('${esc(url)}').then(()=>{this.textContent='✅ कॉपी हो गया'})">🔗 लिंक कॉपी</button>
       </div>
       <div style="margin:18px 0 6px">${moneySlot('bottom')}</div>
