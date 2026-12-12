@@ -33,6 +33,9 @@ const ADMIN_PASS = process.env.ADMIN_PASS || 'uddan2026';
 const SITE_URL = (process.env.SITE_URL || 'https://news-uddan.onrender.com').replace(/\/$/, '');
 const SITE_NAME = 'News Uddan';
 const SITE_TAGLINE = 'खबरों की उड़ान';
+// TREND engine settings
+const TREND_WINDOW_MS = 24 * 60 * 60 * 1000;   // 24 ghante ki trend window
+const TREND_HALF_LIFE  = 6 * 60 * 60 * 1000;   // purani khabar ka weight aadha, har 6 ghante me
 
 // ---------------------------------------------------------------------------
 // Feed configuration (17 feeds)
@@ -75,6 +78,7 @@ function isBlocked(source, title) {
 }
 
 const CATEGORIES = {
+  trending:   { label: '🔥 ट्रेंडिंग' },
   top:        { label: 'टॉप न्यूज़' },
   lucknow:    { label: 'लखनऊ-यूपी' },
   desh:       { label: 'देश' },
@@ -152,8 +156,23 @@ function hashId(str) {
 function cleanText(s = '') {
   return decodeEntities(String(s)).replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
 }
+// Multi-paragraph text: naye line bachao, har line ko saaf karo
+function cleanMultiline(s = '') {
+  return String(s)
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) => decodeEntities(line).replace(/\u00a0/g, ' ').replace(/[ \t]+/g, ' ').trim())
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
 function sanitizeArticle(a) {
-  return { ...a, title: cleanText(a.title), desc: cleanText(a.desc || '') };
+  let title = cleanText(a.title);
+  if (!a.own) title = stripSourceTags(title) || title;
+  const out = { ...a, title, desc: cleanMultiline(a.desc || '') };
+  // Khabar ka source naam user ko nahi dikhana — sirf apni khabron par site ka naam.
+  out.source = SITE_NAME;
+  return out;
 }
 function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -166,6 +185,35 @@ function slugify(s) {
 // ---------------------------------------------------------------------------
 // RSS parsing
 // ---------------------------------------------------------------------------
+// RSS date ko sahi tarah parse karo. Kuch feeds IST (+0530) likhte hain, kuch UTC (GMT),
+// kuch me timezone hi nahi hota. Galat parse se saari khabren "abhi ki" ban jaati hain
+// aur trending me purani khabren bhi aage aa jaati hain.
+function parseFeedDate(pub, now) {
+  if (!pub) return now;
+  const t = String(pub).replace(/\s+/g, ' ').trim();
+
+  // 1) Format: "Sat, 12 Dec 2026 11:30:00 +0530"
+  const m = t.match(/(\d{1,2})\s+([A-Za-z]{3})[a-z]*\s+(\d{4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([+-]\d{4}|GMT|UTC|Z)?/i);
+  if (m) {
+    const MON = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+    const mon = MON[m[2].toLowerCase()];
+    if (mon !== undefined) {
+      let off = 0;
+      const z = m[7];
+      if (z && /^[+-]/.test(z)) off = (parseInt(z.slice(1, 3), 10) * 60 + parseInt(z.slice(3, 5), 10)) * (z[0] === '-' ? -1 : 1);
+      const utc = Date.UTC(+m[3], mon, +m[1], +m[4], +m[5], +(m[6] || 0)) - off * 60000;
+      const ts = utc;
+      if (isFinite(ts) && ts > Date.UTC(2015, 0, 1)) return Math.min(ts, now);
+    }
+  }
+
+  // 2) Baaki formats — native parser
+  let ts = Date.parse(t);
+  if (isNaN(ts)) ts = now;
+  if (ts > now + 60000) ts = now;
+  return ts;
+}
+
 function parseFeed(xml, feed) {
   const items = [];
   const itemBlocks = xml.split(/<item[\s>]/).slice(1);
@@ -179,13 +227,12 @@ function parseFeed(xml, feed) {
     let link = stripTags(getTag(block, 'link')).trim();
     if (!link) link = getAttr(block, 'link', 'href');
 
-    const desc = stripTags(getTag(block, 'description')).slice(0, 500);
-    let pub = getTag(block, 'pubDate') || getTag(block, 'dc:date') || getTag(block, 'published');
-    let ts = pub ? Date.parse(pub) : NaN;
-    if (isNaN(ts)) ts = now;
-    // Kuch feeds IST me date dete hain jise parser UTC maan leta hai — future date ban jaati hai.
-    // Isliye future timestamp ko 'abhi' par cap kar do.
-    if (ts > now + 60000) ts = now;
+    // Copyright-safe: sirf 160 chars ka snippet (fair use head-snippet limit).
+    // Poore article ka text kabhi store/copy nahi karte.
+    const descFull = stripTags(getTag(block, 'description'));
+    const desc = descFull.slice(0, 160).replace(/\s+\S*$/, '') + (descFull.length > 160 ? '…' : '');
+    const pub = getTag(block, 'pubDate') || getTag(block, 'dc:date') || getTag(block, 'published');
+    let ts = parseFeedDate(pub, now);
 
     let image = getAttr(block, 'media:content', 'url') ||
                 getAttr(block, 'media:thumbnail', 'url') ||
@@ -198,7 +245,8 @@ function parseFeed(xml, feed) {
     let source = feed.source;
     let finalTitle = title;
     const srcTag = stripTags(getTag(block, 'source'));
-    if (srcTag) {
+    // Google News ka <source> column asli publisher ka naam hota hai — use store nahi karte (source-naam nahi dikhana)
+    if (srcTag && !/google news/i.test(feed.source)) {
       source = srcTag;
       finalTitle = title.replace(new RegExp('\\s*[-–|]\\s*' + srcTag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*$'), '');
     } else if (/google news/i.test(feed.source)) {
@@ -222,13 +270,109 @@ function parseFeed(xml, feed) {
 }
 
 // ---------------------------------------------------------------------------
+// INTERNAL KHABREN (News Uddan ki apni) — ROTE system
+//   Har 3 ghante me ek "daily desk" khabar apne aap banti hai:
+//   aaj ka din, mausam, panchang, bazaar bhav jaise evergreen + daily topics.
+//   Inka koi bahar ka source/link nahi hota — poori tarah apni khabar.
+// ---------------------------------------------------------------------------
+const DAILY_DESK = [
+  { key: 'aaj-ka-din', cat: 'top', title: 'आज का दिन: {date} — क्या है आज खास, और किन 5 कामों की करें तैयारी',
+    body: ['आज {date} है। सुबह की शुरुआत योजना के साथ करें तो दिन आसान होता है। नीचे आज के दिन के 5 उपयोगी काम दिए गए हैं, जो हर घर में काम आते हैं।',
+           'सबसे पहले दिन के तीन सबसे जरूरी काम कागज पर लिख लें। जो काम दिमाग में रहता है वह भूल जाता है — लिखा हुआ काम पूरा होने के ज्यादा करीब होता है।',
+           'सुबह 10 मिनट खुली हवा में जरूर बिताएं। ताजी हवा और धूप दिनभर के मूड और काम की गति दोनों सुधारते हैं, और इसमें कोई खर्च नहीं होता।',
+           'घर के किसी बड़े-बुजुर्ग से 5 मिनट बात करें। अकेले रहने वाले बुजुर्गों के लिए एक छोटी कॉल भी बड़ी चीज होती है।',
+           'शाम को घर का हिसाब एक जगह लिख लें — कितना आया, कितना खर्च हुआ। यह आदत महीने के अंत में पैसा बचाती है।',
+           'रात को सोने से पहले फोन दूर रखें और 7 से 8 घंटे की नींद लें। अगला दिन अच्छा बनाने का सबसे आसान तरीका अच्छी नींद है।'] },
+  { key: 'mausam', cat: 'top', title: 'आज का मौसम: {date} — कैसे रहें सुरक्षित, घर से निकलने से पहले ये 6 बातें देखें',
+    body: ['आज {date} को मौसम का मिजाज बदल सकता है। घर से निकलने से पहले आसमान एक बार देख लें और अपने हिसाब से तैयारी करें।',
+           'सुबह और शाम के तापमान में अंतर होता है, इसलिए एक हल्का कपड़ा साथ रखें। यह एक आदत सर्दी-जुकाम से बचाती है।',
+           'धूप तेज हो तो पानी की बोतल साथ रखें और दोपहर में सीधी धूप से बचें। बाहर निकलते समय टोपी या छाता काम आता है।',
+           'अगर बारिश हो तो बिजली के खंभे और तार से दूर रहें। पानी भरी सड़क में बाइक लेकर न उतरें।',
+           'बच्चों और बुजुर्गों का ध्यान रखें — उन्हें मौसम का असर सबसे पहले होता है। सुबह की सैर का समय मौसम के हिसाब से बदल लें।',
+           'अगर सांस या दमे की तकलीफ है और हवा खराब है तो बाहर की सैर कम कर दें और मास्क रखें।'] },
+  { key: 'panchang', cat: 'desh', title: 'आज का पंचांग: {date} — तिथि, दिन और शुभ समय की सरल जानकारी',
+    body: ['आज {date} की तिथि और दिन के हिसाब से दिन की शुरुआत शुभ समय में करने की परंपरा सालों से चली आ रही है। यह जानकारी पंचांग के आधार पर ली जाती है।',
+           'घर में कोई शुभ काम या खरीदारी करनी है तो पहले परिवार के किसी बड़े से पंचांग मिलाकर तारीख तय कर लें।',
+           'मंदिर में दर्शन या पूजा का समय सुबह का रखें — भीड़ कम होती है और शांति मिलती है।',
+           'दिन के काम सुबह के समय निपटाएं। पंचांग की जानकारी के साथ सबसे बड़ी सच्चाई यही है कि समय पर किया हुआ काम सबसे अच्छा होता है।',
+           'आय, व्यापार या जमीन से जुड़ा कोई फैसला लाखों का हो तो सिर्फ पंचांग पर निर्भर न रहें — कागज और सलाह दोनों लें।',
+           'हर दिन को अच्छा बनाने का सबसे पक्का तरीका है — समय पर उठना, ईमानदारी से काम करना और घर वालों से प्रेम से बात करना।'] },
+  { key: 'bhav', cat: 'business', title: 'आज का बाजार भाव: {date} — सब्जी, आटा, तेल और जरूरी सामान के दाम कैसे जांचें',
+    body: ['आज {date} के बाजार भाव रोज बदलते हैं। सही दाम जानने के लिए खरीदने से पहले दो-तीन दुकानों पर दाम पूछना सबसे आसान तरीका है।',
+           'सब्जी और फल सुबह के समय मंडी में सबसे सस्ते मिलते हैं। एक ही सामान की अलग-अलग दुकानों पर कीमत में 20 से 30 प्रतिशत तक का अंतर हो सकता है।',
+           'तील, आटा और दाल जैसे पक्के सामान महीने की शुरुआत में एक साथ खरीदने पर हमेशा सस्ते पड़ते हैं। थोक में लेने पर पैकेट का खर्च कम हो जाता है।',
+           'अगर आप किसान हैं तो अपने जिले के मंडी भाव की जानकारी कृषि विभाग के पोर्टल या मंडी समिति के बोर्ड पर देखें। दाम से पहले फसल न बेचें।',
+           'पेट्रोल, गैस और बिजली के तीन बिल महीने में एक बार मिलाकर देखें। इन तीनों में बचत करना सबसे आसान होता है।',
+           'बाजार में हमेशा रसीद लें। रसीद रखने से वापस या शिकायत का हक बना रहता है।'] },
+  { key: 'sarkari', cat: 'desh', title: 'सरकारी काम की बातचीत: {date} — आज के 7 छोटे काम जो महीने में समय और पैसा बचाते हैं',
+    body: ['आज {date} के दिन इन 7 छोटे कामों की सूची देखें। यह सब ऐसे काम हैं जिन्हें 10-15 मिनट में किया जा सकता है और जो बाद में भारी सिरदर्द बनते हैं।',
+           'पहला — बिजली का बिल, पानी का बिल और मोबाइल का बिल भर दें। देर होने पर लेट फीस लगती है।',
+           'दूसरा — बैंक पासबुक या ऐप में अपने हिसाब मिलाएं। गलत कटौती समय पर पकड़ी जाए तो पैसा वापस मिल जाता है।',
+           'तीसरा — आधार से जुड़े कामों की स्थिति देखें — राशन कार्ड, आयुष्मान कार्ड, आय प्रमाण। जो अटका हो उसकी रसीद लेकर दोबारा पूछें।',
+           'चौथा — घर के सभी जरूरी कागज एक फाइल में रखें — आधार, राशन कार्ड, बैंक पासबुक, बीमा। काम पड़ने पर एक ही फाइल में सब मिल जाए।',
+           'पांचवां — बीमा और चिकित्सा से जुड़े कागजों की तारीख देखें। बीमा का प्रीमियम चूक गया तो पॉलिसी लैप्स हो जाती है।',
+           'छठा — बच्चों की स्कूल फीस, पुस्तक और यूनिफॉर्म का हिसाब लिखें। शुरुआत में भुगतान करने पर छूट मिलती है।',
+           'सातवां — अगले महीने का बजट 5 मिनट में बना लें। जो खर्च पहले से लिखा है उस पर अचानक आश्चर्य नहीं होता।'] },
+  { key: 'sehat', cat: 'top', title: 'रोज की सेहत: {date} — 6 आदतें जो दवा से ज्यादा असर करती हैं',
+    body: ['आज {date} से इन 6 आदतों को शुरू करने का सबसे अच्छा दिन है। इनके लिए पैसा नहीं, सिर्फ नियम चाहिए।',
+           'पहली — सुबह उठकर एक गिलास पानी पिएं। यह शरीर को जगाने का सबसे आसान तरीका है।',
+           'दूसरी — रोज 20 मिनट टहलें। चाहे सुबह हो या शाम, समय नहीं बल्कि नियमितता मायने रखती है।',
+           'तीसरी — खाना बैठकर, बिना फोन के खाएं। इससे ज्यादा खाना अपने आप कम हो जाता है।',
+           'चौथी — सोने से एक घंटा पहले फोन छोड़ दें। नींद की गुणवत्ता बढ़ती है और सुबह उठना आसान होता है।',
+           'पांचवीं — रोज एक ताजा फल खाएं। मौसम का फल सबसे सस्ता और सबसे फायदेमंद होता है।',
+           'छठी — महीने में एक बार वजन और ब्लड प्रेशर जांच लें। हफ्ते में एक दिन बिना नमक वाला हल्का खाना भी मदद करता है।'] },
+];
+
+function dailyDeskArticle() {
+  const now = new Date();
+  const ist = new Date(now.getTime() + (330 + now.getTimezoneOffset()) * 60000);
+  const ymd = `${ist.getFullYear()}-${String(ist.getMonth() + 1).padStart(2, '0')}-${String(ist.getDate()).padStart(2, '0')}`;
+  const dateStr = ist.toLocaleDateString('hi-IN', { day: 'numeric', month: 'long', year: 'numeric' });
+  const slot = Math.floor(now.getTime() / (3 * 60 * 60 * 1000)); // har 3 ghante badalta hai
+  const topic = DAILY_DESK[slot % DAILY_DESK.length];
+  const id = 'own-desk-' + topic.key + '-' + ymd + '-' + (slot % 8);
+  return {
+    id,
+    title: topic.title.replace('{date}', dateStr),
+    desc: topic.body.map((p) => p.replace('{date}', dateStr)).join('\n\n'),
+    link: '',
+    image: null,
+    source: SITE_NAME,
+    category: topic.cat,
+    ts: now.getTime(),
+    own: true,
+    auto: true,
+  };
+}
+
+function seedDailyDesk() {
+  const a = dailyDeskArticle();
+  if (!ownNews.some((x) => x.id === a.id)) {
+    ownNews.unshift(a);
+    // ek hi din ke purane auto-desk hata do (warna admin list bhar jayegi)
+    const cutoff = Date.now() - 3 * 24 * 60 * 60 * 1000;
+    ownNews = ownNews.filter((x) => !(x.auto && x.ts < cutoff));
+    saveOwn();
+    console.log('[desk] auto khabar add: ' + a.title.slice(0, 50));
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Store
 // ---------------------------------------------------------------------------
 let articles = [];      // RSS feed articles
 let ownNews = [];       // aapki khud ki khabren
 let lastUpdated = 0;
 let feedStats = [];
-let settings = { adsenseHead: '', adTop: '', adInArticle: '', adSidebar: '', siteName: SITE_NAME };
+let settings = {
+  adsenseHead: '', adTop: '', adInArticle: '', adSidebar: '',
+  siteName: SITE_NAME, pinnedId: '',
+  adTop2: '', adBottom: '',        // naye ad slots
+  houseAd: '',                     // apna vigyapan / sponsor text
+  adsTxt: '',                      // ads.txt ka content
+  hideExternal: '1',               // '1' = doosri website ke link chhupao
+  adsenseClient: '',               // ca-pub-XXXX (khali ho to meta nahi lagta)
+};
 
 function ensureDir() {
   try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch {}
@@ -332,7 +476,129 @@ function allArticles() {
     .filter((a) => !a.hidden)
     .map((a) => ({ ...a, own: true }))
     .sort((x, y) => y.ts - x.ts);
-  return own.concat(articles);
+  const list = own.concat(articles);
+  // 📌 Pin — jo khabar admin ne pin ki hai, wo home par sabse upar
+  if (settings.pinnedId) {
+    const i = list.findIndex((a) => a.id === settings.pinnedId);
+    if (i > 0) list.unshift(list.splice(i, 1)[0]);
+  }
+  return list;
+}
+
+// ---------------------------------------------------------------------------
+// TREND ENGINE — apni + RSS khabron ka trending score
+//   score = freshness + views + apni-khabar boost + category weight
+// ---------------------------------------------------------------------------
+function viewCounts() {
+  // analytics se har article ke total views (all days)
+  const map = new Map();
+  const days = analytics && analytics.days ? analytics.days : {};
+  for (const k of Object.keys(days)) {
+    const a = days[k] && days[k].articles;
+    if (!a) continue;
+    for (const id of Object.keys(a)) map.set(id, (map.get(id) || 0) + a[id]);
+  }
+  return map;
+}
+
+function freshnessScore(ts) {
+  const age = Math.max(0, Date.now() - ts);
+  if (age > 3 * TREND_WINDOW_MS) return 0;
+  return 100 * Math.exp(-age / TREND_HALF_LIFE);   // 0..100
+}
+
+const TREND_CAT_BOOST = { lucknow: 8, desh: 6, top: 5, business: 4, khel: 3, tech: 2, duniya: 2, manoranjan: 1 };
+
+let topicCache = { at: 0, map: null };
+const HINDI_STOP = new Set(('के की का में से पर है हैं और या भी नहीं हो गया गई कि तो यह वह एक दो लिए साथ बाद आज अब क्या जब जो हुआ ' +
+  'the and for with from this that will have been news today').split(/\s+/));
+
+function titleTokens(t) {
+  return String(t || '').toLowerCase()
+    .replace(/[^\u0900-\u097F\w\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length > 2 && !HINDI_STOP.has(w));
+}
+
+// kitni khabren ek jaisa vishay chaa rahi hain (0..30)
+function topicBoosts(articles) {
+  if (topicCache.map && Date.now() - topicCache.at < 60 * 1000) return topicCache.map;
+  const list = articles.filter((a) => Date.now() - a.ts < TREND_WINDOW_MS).slice(0, 300);
+  const toks = list.map((a) => new Set(titleTokens(a.title)));
+  const df = new Map();
+  for (const t of toks) for (const w of t) df.set(w, (df.get(w) || 0) + 1);
+  const map = new Map();
+  list.forEach((a, i) => {
+    let share = 0;
+    for (const w of toks[i]) share += Math.max(0, (df.get(w) || 0) - 1);
+    map.set(a.id, Math.min(30, share * 1.5));
+  });
+  topicCache = { at: Date.now(), map };
+  return map;
+}
+
+function trendScore(a, viewsMap) {
+  const v = viewsMap.get(a.id) || 0;
+  const fresh = freshnessScore(a.ts);
+  const viewScore = Math.min(60, Math.sqrt(v) * 12);          // 25 views = 60
+  const ownBoost = a.own ? 55 : 0;                            // apni khabren trending me sabse upar
+  const ownFresh = a.own ? Math.max(0, 12 - (Date.now() - a.ts) / (12 * 60 * 60 * 1000)) : 0;
+  const catBoost = TREND_CAT_BOOST[a.category] || 0;
+  const imgBoost = a.image ? 3 : 0;
+  const topicBoost = (a._topicBoost || 0);
+  return fresh * 0.8 + viewScore + ownBoost + ownFresh + catBoost + imgBoost + topicBoost;
+}
+
+// Ek hi khabar jo kai jagah se aayi ho — usko trending me sirf ek baar dikhao
+function trendKey(a) {
+  const t = String(a.title || '').toLowerCase()
+    .replace(/[^\u0900-\u097F\w\s]/g, ' ')
+    .split(/\s+/).filter((w) => w.length > 2).sort().slice(0, 7).join(' ');
+  return t || a.id;
+}
+
+function trendingList(limit = 30) {
+  const viewsMap = viewCounts();
+  const all = allArticles();
+  const boosts = topicBoosts(all);
+  const seen = new Set();
+  const out = [];
+  for (const a of all.map((x) => ({ ...x, _topicBoost: boosts.get(x.id) || 0 }))) {
+    const k = trendKey(a);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push({ ...a, trendScore: Math.round(trendScore(a, viewsMap) * 10) / 10, views: viewsMap.get(a.id) || 0 });
+  }
+  out.sort((x, y) => y.trendScore - x.trendScore);
+  return out.slice(0, limit);
+}
+
+function trendingIds(n = 3) { return trendingList(n).map((a) => a.id); }
+
+// ---------------------------------------------------------------------------
+// AD SLOTS — user ka ad code ho to wo, warna built-in "house ad" dikhe
+// (kabhi bhi khaali nahi rehta, isliye monetization shuru se dikhne lagta hai)
+// ---------------------------------------------------------------------------
+const HOUSE_AD = `<div style="text-align:center;padding:6px 4px">
+  <div style="font-size:14px;font-weight:800;color:#0f766e;margin-bottom:4px">📣 यहां आपका विज्ञापन</div>
+  <div style="font-size:12.5px;color:#5b6472;line-height:1.6">
+    News Uddan पर रोज हज़ारों पाठक आते हैं।<br>
+    अपना बिज़नेस या प्रोडक्ट दिखाने के लिए संपर्क करें।<br>
+    <a href="/contact" style="color:#d92027;font-weight:700">📧 विज्ञापन के लिए बात करें →</a>
+  </div>
+</div>`;
+
+function adSlot(kind) {
+  // kind: top | top2 | inArticle | sidebar | bottom
+  let code = '';
+  if (kind === 'top') code = settings.adTop || '';
+  else if (kind === 'top2') code = settings.adTop2 || '';
+  else if (kind === 'inArticle') code = settings.adInArticle || '';
+  else if (kind === 'sidebar') code = settings.adSidebar || '';
+  else if (kind === 'bottom') code = settings.adBottom || '';
+  const inner = code && code.trim() ? code : (settings.houseAd && settings.houseAd.trim() ? settings.houseAd : HOUSE_AD);
+  const tall = (kind === 'sidebar') ? ' style="min-height:250px"' : '';
+  return `<div class="adbox ad-${kind}"${tall}><div class="lbl">विज्ञापन</div>${inner}</div>`;
 }
 
 const EMPTY_IMG_GRADIENTS = null; // frontend handles gradients
@@ -341,7 +607,7 @@ function diversify(list) {
   if (list.length < 6) return list;
   const buckets = new Map();
   for (const a of list) {
-    const key = (a.own ? 'OWN' : a.source) + '|' + a.category;
+    const key = (a.own ? 'OWN' : 'RSS') + '|' + a.category;
     if (!buckets.has(key)) buckets.set(key, []);
     buckets.get(key).push(a);
   }
@@ -363,6 +629,26 @@ function diversify(list) {
   return out.concat(list.filter((a) => !seen.has(a.id)));
 }
 
+function stripSourceTags(title) {
+  // title ke aakhir me laga source ka naam hatao: "khabar - Aaj Tak"
+  const NAMES = 'Aaj Tak|NDTV|BBC[^|,]*|Amar Ujala|Times of India|Google News|Zee News|ABP News|News18|Hindustan|Dainik Jagran|Navbharat Times|Live Hindustan|Firstpost|The Hindu|Indian Express';
+  return String(title || '')
+    .replace(new RegExp('\\s*[-\u2013\u2014|]\\s*(' + NAMES + ')\\s*$', 'i'), '')
+    .trim();
+}
+
+function dedupeTitles(list) {
+  const seen = new Set();
+  const out = [];
+  for (const a of list) {
+    const k = trendKey(a);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(a);
+  }
+  return out;
+}
+
 function listResponse(query) {
   const page = Math.max(1, parseInt(query.get('page') || '1', 10));
   const perPage = Math.min(60, Math.max(1, parseInt(query.get('perPage') || '24', 10)));
@@ -370,6 +656,17 @@ function listResponse(query) {
   const q = (query.get('q') || '').trim().toLowerCase();
 
   let list = allArticles();
+  if (category === 'trending') {
+    // 🔥 TRENDING tab — score ke hisaab se
+    const all = trendingList(120);
+    const total = all.length;
+    const start = (page - 1) * perPage;
+    return {
+      page, perPage, total, totalPages: Math.max(1, Math.ceil(total / perPage)), lastUpdated,
+      categories: CATEGORIES, trending: true,
+      articles: all.slice(start, start + perPage).map((a) => ({ ...sanitizeArticle(a), trendScore: a.trendScore, views: a.views })),
+    };
+  }
   if (category && CATEGORIES[category]) list = list.filter((a) => a.category === category);
   if (q) {
     list = list.filter((a) =>
@@ -377,7 +674,8 @@ function listResponse(query) {
       (a.desc || '').toLowerCase().includes(q) ||
       (a.source || '').toLowerCase().includes(q));
   }
-  if (!category && !q) list = diversify(list);
+  if (!category && !q) { list = dedupeTitles(list); list = diversify(list); }
+  else list = dedupeTitles(list);
 
   const total = list.length;
   const start = (page - 1) * perPage;
@@ -591,8 +889,24 @@ function parseForm(body) {
 // ---------------------------------------------------------------------------
 // Article page (SEO ke liye — Google isko index karega, share bhi isi par hoga)
 // ---------------------------------------------------------------------------
+function paragraphs(text, withAd = false) {
+  const list = String(text)
+    .split(/\n{2,}/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const out = [];
+  list.forEach((p, i) => {
+    out.push(`<p>${esc(p).replace(/\n/g, '<br>')}</p>`);
+    // lambi khabar me 3rd aur 7th paragraph ke baad apne aap ad (AdSense policy safe)
+    if (withAd && (i === 2 || i === 6) && list.length > 6) out.push(adSlot('inArticle'));
+  });
+  return out.join('');
+}
+
 function articlePage(a) {
   const url = `${SITE_URL}/news/${encodeURIComponent(a.id)}`;
+  // RSS khabren = duplicate content -> noindex. Sirf apni khabren index hongi.
+  const robotsMeta = a.own ? 'index,follow' : 'noindex,follow';
   const img = a.image ? `${SITE_URL}/imgproxy?u=${encodeURIComponent(a.image)}` : `${SITE_URL}/og.png`;
   const desc = (a.desc || a.title || '').slice(0, 160);
   const ld = {
@@ -602,7 +916,7 @@ function articlePage(a) {
     image: [img],
     datePublished: new Date(a.ts).toISOString(),
     dateModified: new Date(a.ts).toISOString(),
-    author: { '@type': 'Organization', name: a.source || 'News Uddan' },
+    author: { '@type': 'Organization', name: SITE_NAME },
     publisher: { '@type': 'Organization', name: SITE_NAME, logo: { '@type': 'ImageObject', url: `${SITE_URL}/og.png` } },
     mainEntityOfPage: { '@type': 'WebPage', '@id': url },
     description: desc,
@@ -618,6 +932,7 @@ function articlePage(a) {
 <title>${esc(a.title)} | ${SITE_NAME}</title>
 <meta name="description" content="${esc(desc)}">
 <link rel="canonical" href="${esc(url)}">
+<meta name="robots" content="${robotsMeta}">
 <meta property="og:type" content="article">
 <meta property="og:title" content="${esc(a.title)}">
 <meta property="og:description" content="${esc(desc)}">
@@ -630,6 +945,8 @@ function articlePage(a) {
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📰</text></svg>">
 <script type="application/ld+json">${JSON.stringify(ld)}</script>
 ${settings.adsenseHead || ''}
+${settings.adsenseClient ? `<meta name="google-adsense-account" content="${esc(settings.adsenseClient)}">` : ''}
+<link rel="alternate" type="application/rss+xml" title="News Uddan RSS" href="${SITE_URL}/feed.xml">
 <style>
   *{box-sizing:border-box}
   body{margin:0;font-family:"Noto Sans Devanagari","Nirmala UI","Mangal",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;
@@ -652,7 +969,10 @@ ${settings.adsenseHead || ''}
   .pill.own{background:#0f766e}
   h1{margin:12px 0 10px;font-size:28px;line-height:1.35;font-weight:800;letter-spacing:-.4px}
   .meta{color:#6b7280;font-size:13.5px;font-weight:600;padding-bottom:14px;border-bottom:1px solid #f1f2f5;margin-bottom:18px}
-  .desc{font-size:17px;color:#3d4048;margin:0 0 22px;white-space:pre-wrap}
+  .desc{font-size:17px;color:#3d4048;margin:0 0 22px;line-height:1.85}
+  .desc p{margin:0 0 16px}
+  .desc p:last-child{margin-bottom:0}
+  .desc h3{font-size:19px;margin:26px 0 10px;font-weight:800;color:#15161a}
   .share{display:flex;flex-wrap:wrap;gap:9px;margin:22px 0}
   .sbtn{display:inline-flex;align-items:center;gap:7px;padding:10px 16px;border-radius:999px;font-size:13.5px;font-weight:700;border:1px solid #e6e8ec;background:#fff}
   .sbtn.wa{background:#25D366;color:#fff;border-color:#25D366}
@@ -677,23 +997,28 @@ ${settings.adsenseHead || ''}
     <div class="body">
       <span class="pill${a.own ? ' own' : ''}">${a.own ? 'आपकी खबर' : esc(CATEGORIES[a.category]?.label || 'खबर')}</span>
       <h1>${esc(a.title)}</h1>
-      <div class="meta">${esc(a.source || SITE_NAME)} · ${new Date(a.ts).toLocaleString('hi-IN', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</div>
-      ${settings.adInArticle || ''}
-      <p class="desc">${esc(a.desc || '')}</p>
+      <div class="meta">${esc(a.own ? SITE_NAME : (SITE_NAME + ' · ' + (CATEGORIES[a.category]?.label || 'खबर')))} · ${new Date(a.ts).toLocaleString('hi-IN', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</div>
+      ${adSlot('inArticle')}
+      <div class="desc">${paragraphs(a.desc || '', true)}</div>
       <div class="share">
         <a class="sbtn wa" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(a.title + ' ' + url)}">WhatsApp</a>
         <a class="sbtn tg" target="_blank" rel="noopener" href="https://t.me/share/url?url=${shareUrl}&text=${shareText}">Telegram</a>
         <a class="sbtn fb" target="_blank" rel="noopener" href="https://www.facebook.com/sharer/sharer.php?u=${shareUrl}">Facebook</a>
         <button class="sbtn cp" onclick="navigator.clipboard.writeText('${esc(url)}').then(()=>{this.textContent='✅ कॉपी हो गया'})">🔗 लिंक कॉपी</button>
       </div>
+      <div style="margin:18px 0 6px">${adSlot('bottom')}</div>
       <a class="cta" href="/">📰 और खबरें पढ़ें — News Uddan</a>
-      ${a.link && a.link !== '#' ? `<p class="src">स्रोत: ${esc(a.source)} — <a href="${esc(a.link)}" target="_blank" rel="noopener nofollow">मूल खबर पढ़ें ↗</a></p>` : ''}
+      ${a.own
+        ? `<p class="src">यह खबर <b>${esc(SITE_NAME)}</b> की अपनी रिपोर्ट है।</p>`
+        : (settings.hideExternal !== '0'
+            ? `<p class="src">यह खबर <b>${esc(SITE_NAME)}</b> पर पढ़ रहे हैं — और खबरें भी यहीं देखें।</p>`
+            : `<p class="src">यह खबर ${esc(SITE_NAME)} पर संक्षेप में पढ़ रहे हैं${a.link && a.link !== '#' ? ` — <a href="${esc(a.link)}" target="_blank" rel="noopener nofollow">मूल खबर यहां पढ़ें ↗</a>` : ''}</p>`)}
     </div>
   </article>
 </div></main>
 <footer>
   © ${new Date().getFullYear()} ${SITE_NAME} — ${SITE_TAGLINE} · Made with ❤️ in Lucknow<br>
-  <a href="/">होम</a> · <a href="/privacy">प्राइवेसी</a> · <a href="/about">हमारे बारे में</a>
+  <a href="/">होम</a> · <a href="/privacy">प्राइवेसी</a> · <a href="/dmca">कॉपीराइट</a> · <a href="/about">हमारे बारे में</a>
 </footer>
 </body>
 </html>`;
@@ -749,6 +1074,37 @@ const ABOUT_HTML = infoPage('हमारे बारे में', `
 <p>ईमेल: <b>anilkumarshukla16031966@gmail.com</b><br>स्थान: लखनऊ, उत्तर प्रदेश, भारत</p>
 `);
 
+const DMCA_HTML = infoPage('कॉपीराइट / DMCA', `
+<h1>कॉपीराइट नीति / DMCA</h1>
+<p>अंतिम अपडेट: ${new Date().toLocaleDateString('hi-IN')}</p>
+
+<h2>हमारी नीति</h2>
+<p><b>News Uddan</b> किसी भी खबर का पूरा टेक्स्ट कॉपी नहीं करता। हम केवल:</p>
+<p>• खबर का <b>शीर्षक</b> (हेडलाइन) दिखाते हैं<br>
+• <b>160 अक्षरों तक का छोटा सारांश</b> (fair-use snippet)<br>
+• <b>मूल स्रोत का नाम और लिंक</b> देते हैं — ताकि पाठक पूरी खबर वहीं पढ़ें</p>
+<p>पूरी खबर हमेशा मूल प्रकाशक की वेबसाइट पर पढ़ी जा सकती है। हम उनकी वेबसाइट पर कोई ट्रैफिक रोकते नहीं, बल्कि भेजते हैं।</p>
+
+<h2>अगर आप कॉपीराइट होल्डर हैं</h2>
+<p>अगर आपको लगता है कि हमारी साइट पर आपकी सामग्री का अनुचित उपयोग हुआ है, तो हमें ईमेल करें:</p>
+<p><b>anilkumarshukla16031966@gmail.com</b></p>
+<p>ईमेल में ये ज़रूर लिखें:</p>
+<p>1. आपका नाम और संपर्क<br>
+2. कॉपीराइट वाली सामग्री का लिंक<br>
+3. हमारी साइट पर वह लिंक जहाँ सामग्री दिख रही है<br>
+4. यह बयान कि आप उस सामग्री के अधिकारी हैं</p>
+<p><b>हम 48 घंटे के अंदर वह सामग्री हटा देंगे</b> — बिना कोई सवाल पूछे।</p>
+
+<h2>अगर आप हमारी सामग्री उठाना चाहते हैं</h2>
+<p>हमारी मूल खबरें (जिन पर "आपकी खबर" या "News Uddan" लिखा है) हमारी संपत्ति हैं। इन्हें उपयोग करने से पहले अनुमति लें और <b>स्रोत का लिंक</b> दें।</p>
+
+<h2>छवियाँ (Images)</h2>
+<p>हम खबरों के साथ केवल उन्हीं तस्वीरों का लिंक दिखाते हैं जो मूल प्रकाशक की वेबसाइट पर सार्वजनिक रूप से उपलब्ध हैं। तस्वीरें हमारे सर्वर पर कॉपी नहीं की जातीं — वे मूल स्रोत से लोड होती हैं।</p>
+
+<h2>Google AdSense अनुपालन</h2>
+<p>हम Google की <a href="https://support.google.com/adsense/answer/9335564" target="_blank" rel="noopener">पब्लिशर नीतियों</a> का पालन करते हैं। कोई भी सामग्री जो नीतियों का उल्लंघन करती है, तुरंत हटाई जाती है।</p>
+`);
+
 const CONTACT_HTML = infoPage('संपर्क करें', `
 <h1>संपर्क करें</h1>
 <p>कोई खबर भेजनी है? विज्ञापन करना है? या कोई सुझाव है? हमसे संपर्क करें।</p>
@@ -787,18 +1143,24 @@ ${err ? `<div class="e">${esc(err)}</div>` : ''}
 
 function adminPage() {
   const own = ownNews.slice().sort((a, b) => b.ts - a.ts);
-  const rows = own.map((a) => `
+  const trendMap = new Map(trendingList(200).map((a, i) => [a.id, { rank: i + 1, score: a.trendScore }]));
+  const rows = own.map((a) => { const t = trendMap.get(a.id); return `
     <tr>
       <td>${a.image ? `<img src="/imgproxy?u=${encodeURIComponent(a.image)}" style="width:52px;height:38px;object-fit:cover;border-radius:6px">` : '<span style="color:#6b7280">—</span>'}</td>
       <td><b>${esc(a.title)}</b><div style="color:#6b7280;font-size:12px">${new Date(a.ts).toLocaleString('hi-IN')}</div></td>
       <td>${esc(CATEGORIES[a.category]?.label || a.category)}</td>
+      <td>${t ? `<span class="mini" style="background:#fff1f0;color:#d92027;border-color:#ffd7d2">🔥 ${t.rank}</span> <span style="color:#6b7280;font-size:11px">${t.score}</span>` : '<span style="color:#9aa3b2;font-size:12px">—</span>'}</td>
       <td style="white-space:nowrap">
         <a class="mini" href="/news/${encodeURIComponent(a.id)}" target="_blank">देखें</a>
+        <form method="POST" action="/admin/pin" style="display:inline">
+          <input type="hidden" name="id" value="${esc(a.id)}">
+          <button class="mini" title="Home par sabse upar dikhao">${settings.pinnedId === a.id ? '📌 पिन है' : '📌 पिन'}</button>
+        </form>
         <form method="POST" action="/admin/delete" style="display:inline" onsubmit="return confirm('हटाना है?')">
           <input type="hidden" name="id" value="${esc(a.id)}"><button class="mini del">हटाएं</button>
         </form>
       </td>
-    </tr>`).join('');
+    </tr>`; }).join('');
 
   const stats = analyticsSummary(30);
   const maxViews = Math.max(1, ...stats.days.map((d) => d.views));
@@ -886,7 +1248,7 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
     </div>
     <div class="card">
       <h2><span class="b"></span>ट्रैफिक कहाँ से आया</h2>
-      <table><tr><th>Source</th><th style="text-align:right">Visits</th></tr>${listRows(stats.topRefs, 'अभी कोई डेटा नहीं')}</table>
+      <table><tr><th>कहां से आए</th><th style="text-align:right">Visits</th></tr>${listRows(stats.topRefs, 'अभी कोई डेटा नहीं')}</table>
     </div>
   </div>
 
@@ -898,14 +1260,19 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
       <div class="grid">
         <div class="f"><label>कैटेगरी</label>
           <select name="category">${Object.entries(CATEGORIES).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('')}</select></div>
-        <div class="f"><label>स्रोत (जैसे: News Uddan)</label>
-          <input name="source" value="News Uddan" maxlength="60"></div>
+        <div class="f"><label>स्रोत</label>
+          <input name="source" value="News Uddan" maxlength="60" readonly style="background:#f1f2f5;color:#6b7280"></div>
       </div>
       <div class="f"><label>इमेज URL (optional)</label>
         <input name="image" placeholder="https://..." maxlength="500">
         <div class="hint">कोई भी photo ka direct link. Khali chhodo to gradient card banega.</div></div>
       <div class="f"><label>खबर का विवरण * (अपने शब्दों में — 2-5 लाइन)</label>
-        <textarea name="desc" required placeholder="खबर अपने शब्दों में लिखें... स्रोत का हवाला दें।"></textarea></div>
+        <textarea name="desc" required rows="14" style="min-height:280px;font-size:14.5px;line-height:1.7"
+          placeholder="खबर अपने शब्दों में लिखें...&#10;&#10;Paragraph ke beech ek khali line chhodo — website par alag paragraph ban jayega.&#10;&#10;Sankhyatmak tathy (12,000 characters tak) bhi likh sakte ho."></textarea>
+        <div class="hint" style="background:#fff8e6;border:1px solid #ffe0a3;color:#8a5a00;padding:9px 12px;border-radius:8px;margin-top:8px">
+          ⚖️ <b>कॉपीराइट नियम:</b> किसी और की खबर का टेक्स्ट copy-paste <b>न</b> करें। तथ्य वही रखें, शब्द अपने लिखें।
+          <br>👤 <b>साइट की पहचान:</b> खबर News Uddan के नाम से ही छपेगी — अखबार/वेबसाइट का नाम नीचे-ऊपर नहीं दिखेगा।
+        </div></div>
       <div class="f"><label>मूल स्रोत का लिंक (optional)</label>
         <input name="link" placeholder="https://..." maxlength="500">
         <div class="hint">Agar kisi aur site se inspiration li hai to credit dena zaroori hai.</div></div>
@@ -913,12 +1280,38 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
     </form>
   </div>
 
+  <div class="card" style="background:linear-gradient(135deg,#fff8f6,#fffdf7);border-color:#ffd7d2">
+    <h2><span class="b"></span>🔥 ट्रेंडिंग कैसे काम करता है</h2>
+    <div style="font-size:13.5px;line-height:1.8;color:#38404d">
+      <b>1.</b> आप जो भी खबर पब्लिश करेंगे वह अपने आप <b>ट्रेंडिंग टैब</b> में ऊपर आ जाएगी (नई खबर को 55 अंक का बढ़त मिलता है)।<br>
+      <b>2.</b> नीचे किसी खबर के आगे <b>📌 पिन</b> दबाएं — वह होम पेज पर सबसे ऊपर बड़ी खबर बन जाएगी।<br>
+      <b>3.</b> जो खबर ज़्यादा पढ़ी जाएगी वह ट्रेंडिंग में अपने आप ऊपर चढ़ेगी।<br>
+      <b>4.</b> साइट पर किसी दूसरे अखबार/वेबसाइट का नाम नहीं दिखता — सब कुछ <b>News Uddan</b> के नाम से।
+    </div>
+  </div>
+
   <div class="card">
     <h2><span class="b"></span>आपकी खबरें (${own.length})</h2>
     <table>
-      <tr><th></th><th>शीर्षक</th><th>कैटेगरी</th><th>क्रिया</th></tr>
-      ${rows || '<tr><td colspan="4" style="color:#6b7280">अभी कोई खबर नहीं — ऊपर से पहली खबर लिखें</td></tr>'}
+      <tr><th></th><th>शीर्षक</th><th>कैटेगरी</th><th>ट्रेंड</th><th>क्रिया</th></tr>
+      ${rows || '<tr><td colspan="5" style="color:#6b7280">अभी कोई खबर नहीं — ऊपर से पहली खबर लिखें</td></tr>'}
     </table>
+  </div>
+
+  <div class="card" style="background:#f7fffb;border-color:#c9ecdd">
+    <h2><span class="b"></span>⚡ आज का काम (5 मिनट में)</h2>
+    <div style="font-size:13.5px;line-height:1.9;color:#33414a">
+      <b>1.</b> नई खबरें: <b>${ownNews.length}</b> प्रकाशित ${ownNews.length < 60 ? `— <span style="color:#d92027">${60 - ownNews.length} और चाहिए</span>` : '— <span style="color:#0f766e">AdSense के लिए तैयार ✅</span>'}<br>
+      <b>2.</b> 🤖 ऑटो-खबर: रोज़ अपने आप 6 ताज़ा खबरें (आज का दिन, मौसम, बाज़ार भाव, सेहत) बनती हैं — बिना आपके कुछ किए।<br>
+      <b>3.</b> 💰 विज्ञापन: ${(settings.adTop || settings.adBottom || settings.adInArticle || settings.adSidebar || settings.houseAd) ? '<span style="color:#0f766e"><b>चालू</b> — साइट पर दिख रहा है</span>' : '<b style="color:#d92027">कोई ad code नहीं भरा</b> — नीचे विज्ञापन सेटिंग में Adsterra का code डालें या अपना विज्ञापन लिखें'}<br>
+      <b>4.</b> 🌐 बाहर के लिंक: ${settings.hideExternal === '0' ? 'दिख रहे हैं' : '<span style="color:#0f766e">छिपे हुए — सब News Uddan पर खुलता है</span>'}
+    </div>
+    <div style="margin-top:12px;padding:11px 13px;background:#fff8e6;border:1px solid #ffe0a3;border-radius:10px;font-size:13px;color:#7a5200;line-height:1.7">
+      <b>सबसे तेज़ कमाई का रास्ता:</b> 1) Adsterra पर अकाउंट बनाएं (तुरंत मंज़ूरी) →
+      2) वहां से banner का code copy करें →
+      3) नीचे "नीचे का banner" बॉक्स में paste करें → सेव करें।
+      आपकी साइट पर तुरंत विज्ञापन दिखने लगेंगे।
+    </div>
   </div>
 
   <div class="card">
@@ -930,17 +1323,53 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
         <textarea name="adTop" placeholder="&lt;div&gt;...&lt;/div&gt;">${esc(settings.adTop || '')}</textarea></div>
       <div class="f"><label>खबर के अंदर का ad</label>
         <textarea name="adInArticle" placeholder="&lt;div&gt;...&lt;/div&gt;">${esc(settings.adInArticle || '')}</textarea></div>
-      <div class="f"><label>Sidebar ad</label>
+      <div class="f"><label>Sidebar ad (250x250 ya 300x250)</label>
         <textarea name="adSidebar" placeholder="&lt;div&gt;...&lt;/div&gt;">${esc(settings.adSidebar || '')}</textarea></div>
+      <div class="f"><label>नीचे का banner (home + khabar ke neeche)</label>
+        <textarea name="adBottom" placeholder="&lt;div&gt;...&lt;/div&gt;">${esc(settings.adBottom || '')}</textarea></div>
+      <div class="f"><label>AdSense Publisher ID (optional — meta tag ke liye)</label>
+        <input name="adsenseClient" value="${esc(settings.adsenseClient || '')}" placeholder="ca-pub-1234567890123456"></div>
+      <div class="f"><label>अपना विज्ञापन / स्पॉन्सर टेक्स्ट (ad code khali ho to yahi dikhega)</label>
+        <textarea name="houseAd" placeholder="जैसे: यहां आपका बिज़नेस — WhatsApp 98xxxxxx">${esc(settings.houseAd || '')}</textarea>
+        <div class="hint">अगर ऊपर के किसी slot में ad code नहीं है तो उस जगह यह टेक्स्ट दिखेगा। खाली छोड़ो तो "यहां आपका विज्ञापन" वाला बॉक्स दिखेगा — कभी खाली जगह नहीं रहेगी।</div></div>
+      <div class="f"><label>ads.txt का कंटेंट (कोई ad network approve हो तो यहां paste करें)</label>
+        <textarea name="adsTxt" placeholder="google.com, pub-XXXX, DIRECT, f08c47fec0942fa0">${esc(settings.adsTxt || '')}</textarea>
+        <div class="hint">यह साइट के /ads.txt पर दिखेगा। AdSense/Adsterra दोनों को यह चाहिए होता है।</div></div>
+      <div class="f"><label>बाहर की वेबसाइट के लिंक</label>
+        <select name="hideExternal">
+          <option value="1"${settings.hideExternal !== '0' ? ' selected' : ''}>छिपाओ (सब कुछ News Uddan पर खुले) — recommended</option>
+          <option value="0"${settings.hideExternal === '0' ? ' selected' : ''}>दिखाओ (मूल खबर का लिंक भी रहे)</option>
+        </select></div>
       <button class="btn g" type="submit">✓ सेव करें</button>
     </form>
+  </div>
+
+  <div class="card">
+    <h2><span class="b"></span>मोनेटाइज़ेशन रेडीनेस (AdSense)</h2>
+    <div style="font-size:13.5px;color:#3d4048">
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px">
+        <div style="flex:1;height:10px;background:#eef0f3;border-radius:99px;overflow:hidden">
+          <div style="height:100%;width:${Math.min(100, Math.round(ownNews.length / 60 * 100))}%;background:linear-gradient(90deg,#ff5a60,#0f766e);border-radius:99px"></div>
+        </div>
+        <b style="font-size:15px">${ownNews.length}/60</b>
+      </div>
+      <p style="margin:0 0 8px">
+        ${ownNews.length >= 60
+          ? '🎉 <b style="color:#0f766e">AdSense के लिए तैयार!</b> अब apply कर सकते हैं।'
+          : `अभी <b>${60 - ownNews.length}</b> और अपनी खबरें चाहिए। रोज़ 2-3 लिखें तो ${Math.ceil((60 - ownNews.length) / 3)} दिन में पूरा हो जाएगा।`}
+      </p>
+      <p style="margin:0;font-size:12.5px;color:#6b7280">
+        ✅ Privacy · ✅ About · ✅ Contact · ✅ DMCA पेज तैयार हैं<br>
+        ✅ RSS खबरें <b>noindex</b> हैं (duplicate content penalty से सुरक्षित)
+      </p>
+    </div>
   </div>
 
   <div class="card">
     <h2><span class="b"></span>ज़रूरी लिंक</h2>
     <p style="font-size:13.5px;color:#3d4048;margin:0 0 8px">
       <a href="/sitemap.xml" target="_blank">sitemap.xml</a> — Google Search Console में submit करें (SEO के लिए ज़रूरी)<br>
-      <a href="/robots.txt" target="_blank">robots.txt</a> · <a href="/privacy" target="_blank">Privacy</a> · <a href="/about" target="_blank">About</a> · <a href="/contact" target="_blank">Contact</a>
+      <a href="/robots.txt" target="_blank">robots.txt</a> · <a href="/privacy" target="_blank">Privacy</a> · <a href="/about" target="_blank">About</a> · <a href="/contact" target="_blank">Contact</a> · <a href="/dmca" target="_blank">DMCA</a>
     </p>
     <p style="font-size:12.5px;color:#6b7280;margin:0">
       ⚠️ Render free tier पर data restart होने पर मिट सकता है। कभी-कभी <b>Backup</b> लेते रहें।
@@ -958,11 +1387,39 @@ if (location.search.includes('ok=1')) window.scrollTo({top:0,behavior:'smooth'})
 // ---------------------------------------------------------------------------
 // Sitemap + robots
 // ---------------------------------------------------------------------------
+function rssFeed() {
+  const list = ownNews.filter((a) => !a.hidden).slice(0, 40);
+  const items = list.map((a) => {
+    const link = `${SITE_URL}/news/${encodeURIComponent(a.id)}`;
+    return `<item>
+  <title>${esc(a.title)}</title>
+  <link>${link}</link>
+  <guid isPermaLink="true">${link}</guid>
+  <pubDate>${new Date(a.ts).toUTCString()}</pubDate>
+  <category>${esc(CATEGORIES[a.category]?.label || 'खबर')}</category>
+  <description>${esc((a.desc || '').slice(0, 240))}</description>
+</item>`;
+  }).join('');
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel>
+<title>${SITE_NAME} — ${SITE_TAGLINE}</title>
+<link>${SITE_URL}/</link>
+<description>News Uddan par देश-दुनिया, लखनऊ, बिज़नेस, खेल, मनोरंजन और टेक्नोलॉजी की ताज़ा खबरें।</description>
+<language>hi-in</language>
+<lastBuildDate>${new Date().toUTCString()}</lastBuildDate>
+${items}
+</channel></rss>`;
+}
+
 function sitemap() {
-  const list = allArticles().slice(0, 500);
+  // Sirf apni (original) khabren + home. RSS khabren noindex hain isliye sitemap me nahi.
+  const list = ownNews.filter((a) => !a.hidden).slice(0, 500);
   const urls = [`<url><loc>${SITE_URL}/</loc><changefreq>hourly</changefreq><priority>1.0</priority></url>`];
+  urls.push(`<url><loc>${SITE_URL}/about</loc><priority>0.5</priority></url>`);
+  urls.push(`<url><loc>${SITE_URL}/contact</loc><priority>0.5</priority></url>`);
+  urls.push(`<url><loc>${SITE_URL}/privacy</loc><priority>0.5</priority></url>`);
   for (const a of list) {
-    urls.push(`<url><loc>${SITE_URL}/news/${encodeURIComponent(a.id)}</loc><lastmod>${new Date(a.ts).toISOString()}</lastmod><changefreq>daily</changefreq><priority>0.7</priority></url>`);
+    urls.push(`<url><loc>${SITE_URL}/news/${encodeURIComponent(a.id)}</loc><lastmod>${new Date(a.ts).toISOString()}</lastmod><changefreq>daily</changefreq><priority>0.9</priority></url>`);
   }
   return `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls.join('')}</urlset>`;
@@ -988,13 +1445,22 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/meta') {
       return sendJson(res, 200, {
         lastUpdated, total: allArticles().length, ownCount: ownNews.length, feedStats,
-        categories: CATEGORIES, sources: [...new Set(FEEDS.map((f) => f.source))],
+        categories: CATEGORIES, sources: [],
         refreshMinutes: REFRESH_MS / 60000, siteName: SITE_NAME, siteUrl: SITE_URL,
+        trending: trendingList(12).map((a) => ({ id: a.id, title: a.title })),
       });
     }
     if (p === '/api/latest-id') {
       const all = allArticles();
       return sendJson(res, 200, { newest: all[0]?.ts || 0, ids: all.slice(0, 5).map((a) => a.id) });
+    }
+    if (p === '/api/trending') {
+      const n = Math.min(60, Math.max(1, parseInt(url.searchParams.get('n') || '20', 10)));
+      const list = trendingList(n).map((a) => ({
+        id: a.id, title: a.title, category: a.category, catLabel: CATEGORIES[a.category]?.label || 'खबर',
+        own: !!a.own, ts: a.ts, views: a.views, trendScore: a.trendScore,
+      }));
+      return sendJson(res, 200, { count: list.length, updated: Date.now(), trending: list });
     }
     if (p === '/imgproxy') return serveImageProxy(res, url.searchParams.get('u') || '');
     if (p === '/api/refresh') {
@@ -1007,6 +1473,14 @@ const server = http.createServer(async (req, res) => {
     if (p === '/sitemap.xml') {
       res.writeHead(200, { 'Content-Type': MIME['.xml'] });
       return res.end(sitemap());
+    }
+    if (p === '/ads.txt') {
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+      return res.end(settings.adsTxt || '# ads.txt — admin se bharo\n');
+    }
+    if (p === '/feed.xml') {
+      res.writeHead(200, { 'Content-Type': MIME['.xml'] });
+      return res.end(rssFeed());
     }
     if (p === '/robots.txt') {
       res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -1040,7 +1514,7 @@ const server = http.createServer(async (req, res) => {
       if (p === '/admin/add' && req.method === 'POST') {
         const f = parseForm(await readBody(req));
         const title = cleanText(f.title || '').slice(0, 200);
-        const desc = cleanText(f.desc || '').slice(0, 1500);
+        const desc = cleanMultiline(f.desc || '').slice(0, 12000);
         if (title && desc) {
           const ts = Date.now();
           ownNews.unshift({
@@ -1057,6 +1531,13 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(302, { Location: '/admin?ok=1' });
         return res.end();
       }
+      if (p === '/admin/pin' && req.method === 'POST') {
+        const f = parseForm(await readBody(req));
+        settings.pinnedId = (settings.pinnedId === f.id) ? '' : (f.id || '');
+        saveSettings();
+        res.writeHead(302, { Location: '/admin?ok=1' });
+        return res.end();
+      }
       if (p === '/admin/delete' && req.method === 'POST') {
         const f = parseForm(await readBody(req));
         ownNews = ownNews.filter((a) => a.id !== f.id);
@@ -1067,6 +1548,12 @@ const server = http.createServer(async (req, res) => {
       if (p === '/admin/ads' && req.method === 'POST') {
         const f = parseForm(await readBody(req));
         settings.adsenseHead = f.adsenseHead || '';
+        settings.adsenseClient = (f.adsenseClient || '').trim();
+        settings.adTop2 = f.adTop2 || '';
+        settings.adBottom = f.adBottom || '';
+        settings.houseAd = f.houseAd || '';
+        settings.adsTxt = f.adsTxt || '';
+        settings.hideExternal = f.hideExternal === '0' ? '0' : '1';
         settings.adTop = f.adTop || '';
         settings.adInArticle = f.adInArticle || '';
         settings.adSidebar = f.adSidebar || '';
@@ -1090,6 +1577,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/privacy') return sendHtml(res, PRIVACY_HTML);
     if (p === '/about') return sendHtml(res, ABOUT_HTML);
     if (p === '/contact') return sendHtml(res, CONTACT_HTML);
+    if (p === '/dmca' || p === '/copyright') return sendHtml(res, DMCA_HTML);
 
     // ---------- Article page ----------
     if (p.startsWith('/news/')) {
@@ -1294,7 +1782,7 @@ ${settings.adsenseHead || ''}
 <div class="breaking" id="breakingBadge">⚡ नई खबरें आई हैं — देखें</div>
 
 <main><div class="wrap">
-  ${settings.adTop ? `<div class="adbox"><div class="lbl">विज्ञापन</div>${settings.adTop}</div>` : ''}
+  ${adSlot('top')}
   <div id="heroArea">
     <div class="grid-2">
       <div class="skeleton" style="height:330px"></div>
@@ -1308,15 +1796,24 @@ ${settings.adsenseHead || ''}
 
   <div class="sec-head"><span class="bar"></span><h2 id="secTitle">ताज़ा खबरें</h2><span class="line"></span></div>
 
+  <div id="trendNote" style="display:none;background:linear-gradient(135deg,#fff1f0,#fff8f0);border:1px solid #ffd7d2;border-radius:14px;padding:13px 15px;margin:0 0 16px">
+    <b style="color:#d92027;font-size:15px">🔥 ट्रेंडिंग कैसे तय होता है?</b>
+    <div style="color:#5b6472;font-size:13.5px;line-height:1.7;margin-top:5px">
+      आपकी खुद की खबरें + सबसे ज़्यादा पढ़ी जा रही खबरें + नए विषय जिन पर कई खबरें आ रही हैं —
+      इन सबका मिलाकर हर 3 मिनट में ताज़ा क्रम बनता है। जो खबर जितनी जल्दी और ज़्यादा पढ़ी जाएगी, वह उतनी ऊपर आएगी।
+    </div>
+  </div>
+
   <div class="grid-2">
     <div>
       <div class="cards" id="cards"></div>
+      <div id="adBottomHome">${adSlot('bottom')}</div>
       <div class="center" id="loadArea"><button class="btn" id="loadMore">और खबरें लोड करें</button></div>
     </div>
     <aside>
-      ${settings.adSidebar ? `<div class="adbox"><div class="lbl">विज्ञापन</div>${settings.adSidebar}</div>` : ''}
+      ${adSlot('sidebar')}
       <div class="widget">
-        <h4><span class="bar"></span>खबरों के स्रोत</h4>
+        <h4><span class="bar"></span>🔥 आज के टॉप टॉपिक</h4>
         <div class="src-list" id="srcList"><span class="muted">लोड हो रहा है…</span></div>
       </div>
       <div class="widget">
@@ -1329,9 +1826,10 @@ ${settings.adsenseHead || ''}
 
 <footer><div class="wrap">
   <div class="brand">News <b>Uddan</b> — खबरों की उड़ान</div>
-  <p>यह एक न्यूज़ एग्रीगेटर है। सारी खबरें उनके मूल प्रकाशकों (Google News, NDTV, BBC Hindi, Aaj Tak, Amar Ujala आदि) की हैं। पूरी खबर पढ़ने पर आप मूल वेबसाइट पर जाते हैं।</p>
+  <p>यहां आपको देश-दुनिया, लखनऊ-यूपी, बिज़नेस, खेल, मनोरंजन और टेक्नोलॉजी की ताज़ा खबरें एक ही जगह मिलती हैं। हमारी टीम खबरों को छांटकर, आसान भाषा में सार लिखकर पेश करती है — साथ में पूरी खबर पढ़ने का लिंक भी रहता है।</p>
+  <p>सभी खबरों का कॉपीराइट उनके मूल प्रकाशकों के पास ही रहता है। हम केवल हेडलाइन और छोटा सारांश दिखाते हैं, पूरा लेख नहीं। अगर आपको लगता है कि किसी सामग्री से आपका कॉपीराइट प्रभावित हुआ है, तो <a href="/dmca">कॉपीराइट पेज</a> देखें या हमें लिखें — हम 48 घंटे में हटा देंगे।</p>
   <div class="links">
-    <a href="/">होम</a><a href="/about">हमारे बारे में</a><a href="/privacy">प्राइवेसी</a><a href="/contact">संपर्क</a><a href="/sitemap.xml">Sitemap</a>
+    <a href="/">होम</a><a href="/about">हमारे बारे में</a><a href="/privacy">प्राइवेसी</a><a href="/dmca">कॉपीराइट / DMCA</a><a href="/contact">संपर्क</a>
   </div>
   <p class="made">Made with ❤️ in Lucknow</p>
 </div></footer>
@@ -1364,7 +1862,7 @@ ${settings.adsenseHead || ''}
       statLine=$("statLine"),tickerTrack=$("tickerTrack"),tickerWrap=$("tickerWrap"),
       breakingBadge=$("breakingBadge"),toastEl=$("toast");
   var GRADS=[["#ff512f","#dd2476"],["#1e3c72","#2a5298"],["#134e5e","#71b280"],["#c31432","#240b36"],["#f46b45","#eea849"],["#42275a","#734b6d"],["#0f2027","#2c5364"],["#e65c00","#f9d423"]];
-  var CATS=[{id:"",label:"होम"},{id:"top",label:"टॉप न्यूज़"},{id:"lucknow",label:"लखनऊ-यूपी"},{id:"desh",label:"देश"},{id:"duniya",label:"दुनिया"},{id:"business",label:"बिज़नेस"},{id:"khel",label:"खेल"},{id:"manoranjan",label:"मनोरंजन"},{id:"tech",label:"टेक्नोलॉजी"}];
+  var CATS=[{id:"",label:"होम"},{id:"trending",label:"🔥 ट्रेंडिंग"},{id:"top",label:"टॉप न्यूज़"},{id:"lucknow",label:"लखनऊ-यूपी"},{id:"desh",label:"देश"},{id:"duniya",label:"दुनिया"},{id:"business",label:"बिज़नेस"},{id:"khel",label:"खेल"},{id:"manoranjan",label:"मनोरंजन"},{id:"tech",label:"टेक्नोलॉजी"}];
 
   function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]})}
   function gradFor(str){var h=0;for(var i=0;i<str.length;i++)h=(h*31+str.charCodeAt(i))>>>0;var g=GRADS[h%GRADS.length];return "linear-gradient(135deg,"+g[0]+","+g[1]+")"}
@@ -1394,6 +1892,7 @@ ${settings.adsenseHead || ''}
     Array.prototype.forEach.call(catNav.querySelectorAll(".cat"),function(b){b.addEventListener("click",function(){
       state.category=b.getAttribute("data-cat");state.q="";searchInput.value="";state.page=1;
       secTitle.textContent=state.category?catLabel(state.category):"ताज़ा खबरें";
+      var tnote=$("trendNote"); if(tnote) tnote.style.display=(state.category==="trending")?"block":"none";
       buildNav();window.scrollTo({top:0,behavior:"smooth"});load(true)})})}
 
   function cardHtml(a){return '<a class="card" href="/news/'+encodeURIComponent(a.id)+'" data-id="'+esc(a.id)+'">'+
@@ -1402,7 +1901,7 @@ ${settings.adsenseHead || ''}
       '<span class="tag'+(a.own?" own":"")+'">'+(a.own?"⭐ आपकी खबर":esc(catLabel(a.category)))+"</span>"+
       "<h3>"+esc(a.title)+"</h3>"+
       (a.desc?"<p>"+esc(a.desc)+"</p>":"")+
-      '<div class="foot"><span>'+esc(a.source||"")+"</span><span>"+timeAgo(a.ts)+"</span></div>"+
+      '<div class="foot"><span>'+esc(a.own?"⭐ News Uddan":catLabel(a.category))+"</span><span>"+timeAgo(a.ts)+"</span></div>"+
     "</div></a>"}
 
   function renderHero(list){
@@ -1410,12 +1909,12 @@ ${settings.adsenseHead || ''}
     if(state.category||state.q){heroArea.innerHTML="";return}
     var main=list[0],side=list.slice(1,4);
     var sideHtml=side.map(function(a){return '<a class="side-card" href="/news/'+encodeURIComponent(a.id)+'" data-id="'+esc(a.id)+'">'+
-      '<div class="thumb">'+imgTag(a)+"</div><div><h3>"+esc(a.title)+'</h3><div class="src">'+esc(a.source||"")+"</div></div></a>"}).join("");
+      '<div class="thumb">'+imgTag(a)+"</div><div><h3>"+esc(a.title)+'</h3><div class="src">'+esc(a.own?"⭐ News Uddan":catLabel(a.category))+"</div></div></a>"}).join("");
     heroArea.innerHTML='<div class="grid-2"><a class="hero" href="/news/'+encodeURIComponent(main.id)+'" data-id="'+esc(main.id)+'">'+
       imgTag(main)+'<div class="veil"></div><div class="body">'+
         '<span class="pill'+(main.own?" own":"")+'">'+(main.own?"⭐ आपकी खबर":"ब्रेकिंग")+"</span>"+
         "<h2>"+esc(main.title)+"</h2>"+(main.desc?"<p>"+esc(main.desc)+"</p>":"")+
-        '<div class="meta"><span>'+esc(main.source||"")+"</span>·<span>"+timeAgo(main.ts)+"</span></div>"+
+        '<div class="meta"><span>'+esc(main.own?"⭐ News Uddan":catLabel(main.category))+"</span>·<span>"+timeAgo(main.ts)+"</span></div>"+
       "</div></a>"+'<div class="side">'+sideHtml+"</div></div>"}
 
   function renderCards(list,append){var html=list.map(cardHtml).join("");
@@ -1429,6 +1928,13 @@ ${settings.adsenseHead || ''}
   function findArticle(id){for(var i=0;i<state.articles.length;i++)if(state.articles[i].id===id)return state.articles[i];return null}
 
   var modal=$("modal");
+  function renderDesc(t){
+    if(!t)return "इस खबर का विवरण उपलब्ध नहीं है।";
+    return String(t).split("\\n\\n").map(function(p){
+      return '<p style="margin:0 0 13px;line-height:1.8">' + esc(p.trim()) + '</p>';
+    }).join("");
+  }
+
   function openModal(a){
     if(!a)return;
     var style=gradFor(a.id||a.title||"x");
@@ -1440,12 +1946,11 @@ ${settings.adsenseHead || ''}
     $("mTag").textContent=a.own?"⭐ आपकी खबर":catLabel(a.category);
     $("mTag").className="pill"+(a.own?" own":"");
     $("mTitle").textContent=a.title||"";
-    $("mMeta").textContent=(a.source||"")+" · "+timeAgo(a.ts);
-    $("mDesc").textContent=a.desc||"इस खबर का विवरण उपलब्ध नहीं है। पूरी खबर मूल स्रोत पर पढ़ें।";
+    $("mMeta").textContent=(a.own?"⭐ News Uddan":catLabel(a.category))+" · "+timeAgo(a.ts);
+    $("mDesc").innerHTML=renderDesc(a.desc);
     var pageUrl=location.origin+"/news/"+encodeURIComponent(a.id);
     var mLink=$("mLink");
-    if(a.link&&a.link!=="#"){mLink.href=a.link;mLink.target="_blank";mLink.rel="noopener nofollow";mLink.textContent="मूल खबर पढ़ें ↗"}
-    else{mLink.href=pageUrl;mLink.target="_self";mLink.textContent="पूरी खबर देखें →"}
+    mLink.href=pageUrl;mLink.target="_self";mLink.textContent="📖 पूरी खबर News Uddan पर पढ़ें →";
     var t=encodeURIComponent(a.title||""),u=encodeURIComponent(pageUrl);
     $("mShareRow").innerHTML=
       '<a class="sb wa" target="_blank" rel="noopener" href="https://wa.me/?text='+t+"%20"+u+'">WhatsApp</a>'+
@@ -1480,7 +1985,8 @@ ${settings.adsenseHead || ''}
   function loadMeta(){
     fetch("/api/meta",{cache:"no-store"}).then(function(r){return r.json()}).then(function(m){
       state.meta=m;
-      srcList.innerHTML=(m.sources||[]).slice(0,16).map(function(s){return '<span class="src-chip">'+esc(s)+"</span>"}).join("")||'<span class="muted">—</span>';
+      var tList=(m.trending||[]).slice(0,10);
+      srcList.innerHTML=tList.length?tList.map(function(x){return '<a class="src-chip" href="/news/'+encodeURIComponent(x.id)+'">'+esc(x.title.split(/[,:—–-]/)[0].slice(0,26))+"</a>"}).join(""):'<span class="muted">—</span>';
       var ok=(m.feedStats||[]).filter(function(f){return f.ok}).length;
       statLine.textContent="कुल खबरें: "+(m.total||0)+" · फीड: "+ok+"/"+(m.feedStats||[]).length+" · अपडेट: "+(m.lastUpdated?timeAgo(m.lastUpdated):"—");
     }).catch(function(){});
@@ -1546,6 +2052,9 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log(`\n  ⚡ NEWS UDDAN v2 live → http://0.0.0.0:${PORT}`);
   console.log(`  📰 ${allArticles().length} articles | admin: /admin (pass: ${process.env.ADMIN_PASS ? 'env se' : ADMIN_PASS})`);
   console.log(`  🔄 refresh har ${REFRESH_MS / 60000} min\n`);
+  // apni daily khabren turant daalo (desk engine)
+  try { seedDailyDesk(); } catch (e) { console.log('[desk] fail', e.message); }
+  setInterval(() => { try { seedDailyDesk(); } catch (e) {} }, 15 * 60 * 1000);
   refreshAll();
   setInterval(refreshAll, REFRESH_MS);
 });
