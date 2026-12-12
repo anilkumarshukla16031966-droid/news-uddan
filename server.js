@@ -33,8 +33,19 @@ const ADMIN_PASS = process.env.ADMIN_PASS || 'uddan2026';
 const SITE_URL = (process.env.SITE_URL || 'https://news-uddan.onrender.com').replace(/\/$/, '');
 const SITE_NAME = 'News Uddan';
 const SITE_TAGLINE = 'खबरों की उड़ान';
+// Contact email — sirf server ke andar; page par encoded roop me jaata hai (scraper se bachne ke liye)
+const CONTACT_EMAIL = process.env.CONTACT_EMAIL || 'anilkumarshukla16031966@gmail.com';
+
+// email ko HTML me aisa likho ki copy-paste kare to sahi mile, par simple scraper na pakde
+function emailHtml() {
+  const e = CONTACT_EMAIL;
+  const [user, domain] = e.split('@');
+  const safeUser = user.replace(/(kumarshukla)/i, '$1<!-- -->');
+  return `<span class="em">${safeUser}&#64;${(domain || 'gmail.com').replace('.', '&#46;')}</span>`;
+}
 // TREND engine settings
 const TREND_WINDOW_MS = 24 * 60 * 60 * 1000;   // 24 ghante ki trend window
+const KEEP_MS = 3 * 24 * 60 * 60 * 1000;       // khabren 3 din tak store rahengi
 const TREND_HALF_LIFE  = 6 * 60 * 60 * 1000;   // purani khabar ka weight aadha, har 6 ghante me
 
 // ---------------------------------------------------------------------------
@@ -405,14 +416,24 @@ function wireBody(feedItem, category) {
   return [p1, p2, p3, advice, p5];
 }
 
+// khali ya sirf test-bhari khabren (jaise "टेस्ट खबर") wire me na aayein
+function hasRealFacts(a) {
+  const t = String(a.title || '').trim();
+  if (t.length < 12) return false;
+  if (/\bटेस्ट\b|test khabar|^test/i.test(t)) return false;
+  if (!/[\u0900-\u097F]/.test(t) && t.split(' ').length < 3) return false;
+  return true;
+}
+
 function buildWireArticles() {
   const now = Date.now();
-  const WINDOW = 30 * 60 * 60 * 1000;       // 30 ghante ki khabren
-  const PER_TOPIC = 2;                       // har vishay se 2 khabren (duplicate se bacho)
+  const WINDOW = 72 * 60 * 60 * 1000;       // 3 din tak ki khabren (gayab nahi hotin)
+  const PER_TOPIC = 3;                       // har vishay se khabren (duplicate se bacho)
   const out = [];
   const usedTitles = new Set();
   for (const a of articles) {
     if (now - a.ts > WINDOW) continue;
+    if (!hasRealFacts(a)) continue;          // khali test khabren chhod do
     const phrase = factPhrase(a.title);
     const key = phrase.toLowerCase().split(' ').slice(0, 5).join(' ');
     if (!key || usedTitles.has(key)) continue;
@@ -547,6 +568,9 @@ let settings = {
   adsTxt: '',                      // ads.txt ka content
   hideExternal: '1',               // '1' = doosri website ke link chhupao
   adsenseClient: '',               // ca-pub-XXXX (khali ho to meta nahi lagta)
+  tgUser: '',                      // Telegram username (bina @)
+  tgPhone: '',                     // ya Telegram number (91XXXXXXXXXX)
+  tgChannel: '',                   // Telegram channel link (optional)
 };
 
 function ensureDir() {
@@ -632,6 +656,11 @@ async function refreshAll() {
     }
   });
 
+  // PURANI khabren bhi jod do — warna har refresh par sirf nayi 5 khabren bachti hain
+  const keepFrom = Date.now() - KEEP_MS;
+  for (const old of articles) {
+    if (!byId.has(old.id) && old.ts > keepFrom) byId.set(old.id, old);
+  }
   articles = [...byId.values()].sort((a, b) => b.ts - a.ts).slice(0, MAX_ARTICLES);
   lastUpdated = Date.now();
   feedStats = stats;
@@ -765,6 +794,39 @@ const HOUSE_AD = `<div style="text-align:center;padding:6px 4px">
   </div>
 </div>`;
 
+// Telegram ka link banao — number ho to wa.me jaisa, username ho to t.me
+function tgLink() {
+  if (settings.tgUser) return 'https://t.me/' + String(settings.tgUser).replace(/^@/, '');
+  if (settings.tgPhone) return 'https://t.me/+' + String(settings.tgPhone).replace(/[^0-9]/g, '');
+  return '';
+}
+
+// ad box ke andar dikhne wala contact block (Telegram)
+function contactBlock() {
+  const link = tgLink();
+  const label = settings.tgUser ? '@' + String(settings.tgUser).replace(/^@/, '') : (settings.tgPhone ? '+' + String(settings.tgPhone).replace(/[^0-9]/g, '') : '');
+  if (!link) return '';
+  return `<div style="text-align:center;margin-top:8px">
+    <a href="${esc(link)}" target="_blank" rel="noopener"
+       style="display:inline-block;background:#229ED9;color:#fff;text-decoration:none;font-weight:700;font-size:13.5px;padding:10px 20px;border-radius:99px">
+      📩 Telegram पर बात करें</a>
+    ${label ? `<div style="font-size:11.5px;color:#6b7280;margin-top:5px">${esc(label)}</div>` : ''}
+  </div>`;
+}
+
+function houseAdHtml() {
+  if (settings.houseAd && settings.houseAd.trim()) {
+    return settings.houseAd + contactBlock();
+  }
+  return `<div style="text-align:center;padding:6px 4px">
+    <div style="font-size:14px;font-weight:800;color:#0f766e;margin-bottom:4px">📣 यहां आपका विज्ञापन</div>
+    <div style="font-size:12.5px;color:#5b6472;line-height:1.6">
+      News Uddan पर रोज हज़ारों पाठक आते हैं।<br>अपना बिज़नेस या प्रोडक्ट दिखाने के लिए संपर्क करें।
+    </div>
+    ${contactBlock()}
+  </div>`;
+}
+
 function adSlot(kind) {
   // kind: top | top2 | inArticle | sidebar | bottom
   let code = '';
@@ -773,7 +835,7 @@ function adSlot(kind) {
   else if (kind === 'inArticle') code = settings.adInArticle || '';
   else if (kind === 'sidebar') code = settings.adSidebar || '';
   else if (kind === 'bottom') code = settings.adBottom || '';
-  const inner = code && code.trim() ? code : (settings.houseAd && settings.houseAd.trim() ? settings.houseAd : HOUSE_AD);
+  const inner = code && code.trim() ? code : houseAdHtml();
   const tall = (kind === 'sidebar') ? ' style="min-height:250px"' : '';
   return `<div class="adbox ad-${kind}"${tall}><div class="lbl">विज्ञापन</div>${inner}</div>`;
 }
@@ -1178,7 +1240,6 @@ ${settings.adsenseClient ? `<meta name="google-adsense-account" content="${esc(s
       ${adSlot('inArticle')}
       <div class="desc">${paragraphs(a.desc || '', true)}</div>
       <div class="share">
-        <a class="sbtn wa" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(a.title + ' ' + url)}">WhatsApp</a>
         <a class="sbtn tg" target="_blank" rel="noopener" href="https://t.me/share/url?url=${shareUrl}&text=${shareText}">Telegram</a>
         <a class="sbtn fb" target="_blank" rel="noopener" href="https://www.facebook.com/sharer/sharer.php?u=${shareUrl}">Facebook</a>
         <button class="sbtn cp" onclick="navigator.clipboard.writeText('${esc(url)}').then(()=>{this.textContent='✅ कॉपी हो गया'})">🔗 लिंक कॉपी</button>
@@ -1237,7 +1298,7 @@ const PRIVACY_HTML = infoPage('प्राइवेसी पॉलिसी', 
 <h2>बच्चों की प्राइवेसी</h2>
 <p>हम 13 साल से कम उम्र के बच्चों से कोई जानकारी नहीं लेते।</p>
 <h2>संपर्क</h2>
-<p>कोई सवाल हो तो ईमेल करें: <b>anilkumarshukla16031966@gmail.com</b></p>
+<p>कोई सवाल हो तो ईमेल करें: <b>${emailHtml()}</b></p>
 `);
 
 const ABOUT_HTML = infoPage('हमारे बारे में', `
@@ -1248,7 +1309,7 @@ const ABOUT_HTML = infoPage('हमारे बारे में', `
 <h2>कॉपीराइट</h2>
 <p>सभी खबरों का कॉपीराइट उनके मूल प्रकाशकों के पास है। हम केवल हेडलाइन और छोटा सारांश दिखाते हैं, साथ में स्रोत का लिंक देते हैं। अगर आपको लगता है कि किसी सामग्री से आपका कॉपीराइट प्रभावित हुआ है, तो हमें ईमेल करें — हम 48 घंटे में हटा देंगे।</p>
 <h2>संपर्क</h2>
-<p>ईमेल: <b>anilkumarshukla16031966@gmail.com</b><br>स्थान: लखनऊ, उत्तर प्रदेश, भारत</p>
+<p>ईमेल: <b>${emailHtml()}</b><br>स्थान: लखनऊ, उत्तर प्रदेश, भारत</p>
 `);
 
 const DMCA_HTML = infoPage('कॉपीराइट / DMCA', `
@@ -1264,7 +1325,7 @@ const DMCA_HTML = infoPage('कॉपीराइट / DMCA', `
 
 <h2>अगर आप कॉपीराइट होल्डर हैं</h2>
 <p>अगर आपको लगता है कि हमारी साइट पर आपकी सामग्री का अनुचित उपयोग हुआ है, तो हमें ईमेल करें:</p>
-<p><b>anilkumarshukla16031966@gmail.com</b></p>
+<p><b>${emailHtml()}</b></p>
 <p>ईमेल में ये ज़रूर लिखें:</p>
 <p>1. आपका नाम और संपर्क<br>
 2. कॉपीराइट वाली सामग्री का लिंक<br>
@@ -1286,7 +1347,7 @@ const CONTACT_HTML = infoPage('संपर्क करें', `
 <h1>संपर्क करें</h1>
 <p>कोई खबर भेजनी है? विज्ञापन करना है? या कोई सुझाव है? हमसे संपर्क करें।</p>
 <h2>ईमेल</h2>
-<p><b>anilkumarshukla16031966@gmail.com</b></p>
+<p><b>${emailHtml()}</b></p>
 <h2>क्या-क्या भेज सकते हैं</h2>
 <p>• अपने इलाके की खबर<br>• फोटो/वीडियो के साथ सूचना<br>• विज्ञापन के लिए पूछताछ<br>• साइट में सुधार का सुझाव</p>
 <h2>स्थान</h2>
@@ -1492,6 +1553,22 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
     </table>
   </div>
 
+  <div class="card" style="background:#fff8f0;border-color:#ffd9b3">
+    <h2><span class="b"></span>💾 बैकअप — सबसे ज़रूरी (रोज़ करें)</h2>
+    <div style="font-size:13px;color:#5a4020;line-height:1.75;margin-bottom:11px">
+      Render का फ्री प्लान हर बार नई फाइल से शुरू होता है। इसलिए <b>नई खबरें डालने के बाद</b> यह बटन दबाकर बैकअप रखें।
+      बैकअप में आपकी सारी खबरें, विज्ञापन सेटिंग और आंकड़े आ जाते हैं।
+    </div>
+    <div style="display:flex;gap:9px;flex-wrap:wrap;margin-bottom:13px">
+      <a class="btn" href="/admin/backup" style="background:#0f766e;text-decoration:none;display:inline-block;width:auto;padding:12px 20px">⬇️ बैकअप डाउनलोड करें (${ownNews.length} खबरें)</a>
+    </div>
+    <form method="POST" action="/admin/restore" enctype="text/plain">
+      <div class="f"><label>बैकअप वापस लगाएं — फाइल खोलकर पूरा टेक्स्ट यहां पेस्ट करें</label>
+        <textarea name="backupJson" rows="4" placeholder='{"at":12345,"ownNews":[…]}' style="min-height:90px;font-family:monospace;font-size:11px"></textarea></div>
+      <button class="btn g" type="submit" style="width:auto;padding:11px 20px">♻️ बैकअप वापस लगाएं</button>
+    </form>
+  </div>
+
   <div class="card" style="background:#f7fffb;border-color:#c9ecdd">
     <h2><span class="b"></span>⚡ आज का काम (5 मिनट में)</h2>
     <div style="font-size:13.5px;line-height:1.9;color:#33414a">
@@ -1524,8 +1601,16 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
       <div class="f"><label>AdSense Publisher ID (optional — meta tag ke liye)</label>
         <input name="adsenseClient" value="${esc(settings.adsenseClient || '')}" placeholder="ca-pub-1234567890123456"></div>
       <div class="f"><label>अपना विज्ञापन / स्पॉन्सर टेक्स्ट (ad code khali ho to yahi dikhega)</label>
-        <textarea name="houseAd" placeholder="जैसे: यहां आपका बिज़नेस — WhatsApp 98xxxxxx">${esc(settings.houseAd || '')}</textarea>
+        <textarea name="houseAd" placeholder="जैसे: यहां आपका बिज़नेस — टेलीग्राम पर संपर्क करें">${esc(settings.houseAd || '')}</textarea>
         <div class="hint">अगर ऊपर के किसी slot में ad code नहीं है तो उस जगह यह टेक्स्ट दिखेगा। खाली छोड़ो तो "यहां आपका विज्ञापन" वाला बॉक्स दिखेगा — कभी खाली जगह नहीं रहेगी।</div></div>
+      <div class="f"><label>📩 Telegram username (bina @) — ad ke liye contact</label>
+        <input name="tgUser" value="${esc(settings.tgUser || '')}" placeholder="NewsUddan">
+        <div class="hint">जैसे <b>NewsUddan</b> likho → site par button banega: t.me/NewsUddan</div></div>
+      <div class="f"><label>📱 या Telegram number (username nahi hai to)</label>
+        <input name="tgPhone" value="${esc(settings.tgPhone || '')}" placeholder="919876543210">
+        <div class="hint">91 + 10 अंक, कोई स्पेस नहीं। जैसे <b>919876543210</b> → t.me/+919876543210</div></div>
+      <div class="f"><label>📢 Telegram channel link (optional — साइट पर "हमारा चैनल" बनेगा)</label>
+        <input name="tgChannel" value="${esc(settings.tgChannel || '')}" placeholder="https://t.me/NewsUddan"></div>
       <div class="f"><label>ads.txt का कंटेंट (कोई ad network approve हो तो यहां paste करें)</label>
         <textarea name="adsTxt" placeholder="google.com, pub-XXXX, DIRECT, f08c47fec0942fa0">${esc(settings.adsTxt || '')}</textarea>
         <div class="hint">यह साइट के /ads.txt पर दिखेगा। AdSense/Adsterra दोनों को यह चाहिए होता है।</div></div>
@@ -1705,6 +1790,33 @@ const server = http.createServer(async (req, res) => {
         return sendHtml(res, adminLoginPage());
       }
 
+      if (p === '/admin/backup') {
+        // saara data ek JSON file me download
+        const dump = { at: Date.now(), ownNews, settings, analytics };
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Disposition': 'attachment; filename="news-uddan-backup.json"',
+        });
+        return res.end(JSON.stringify(dump));
+      }
+      if (p === '/admin/restore' && req.method === 'POST') {
+        // backup file wapas daalo (redeploy ke baad sab wapas)
+        try {
+          const f = parseForm(await readBody(req));
+          const data = JSON.parse(f.backupJson || '{}');
+          if (Array.isArray(data.ownNews)) { ownNews = data.ownNews; saveOwn(); }
+          if (data.settings && typeof data.settings === 'object') {
+            settings = { ...settings, ...data.settings };
+            saveSettings();
+          }
+          if (data.analytics && data.analytics.days) { analytics = data.analytics; saveJson(ANALYTICS_FILE, analytics); }
+          res.writeHead(302, { Location: '/admin?ok=restore' });
+          return res.end();
+        } catch (e) {
+          res.writeHead(302, { Location: '/admin?err=restore' });
+          return res.end();
+        }
+      }
       if (p === '/admin/rewrite' && req.method === 'POST') {
         // puri khabar paste karo → apni bhasha me apni khabar ban jaye
         const f = parseForm(await readBody(req));
@@ -1778,6 +1890,9 @@ const server = http.createServer(async (req, res) => {
         settings.houseAd = f.houseAd || '';
         settings.adsTxt = f.adsTxt || '';
         settings.hideExternal = f.hideExternal === '0' ? '0' : '1';
+        settings.tgUser = (f.tgUser || '').replace(/^@/, '').replace(/[^A-Za-z0-9_]/g, '');
+        settings.tgPhone = (f.tgPhone || '').replace(/[^0-9]/g, '');
+        settings.tgChannel = (f.tgChannel || '').trim();
         settings.adTop = f.adTop || '';
         settings.adInArticle = f.adInArticle || '';
         settings.adSidebar = f.adSidebar || '';
@@ -2179,7 +2294,6 @@ ${settings.adsenseHead || ''}
     mLink.href=pageUrl;mLink.target="_self";mLink.textContent="📖 पूरी खबर News Uddan पर पढ़ें →";
     var t=encodeURIComponent(a.title||""),u=encodeURIComponent(pageUrl);
     $("mShareRow").innerHTML=
-      '<a class="sb wa" target="_blank" rel="noopener" href="https://wa.me/?text='+t+"%20"+u+'">WhatsApp</a>'+
       '<a class="sb tg" target="_blank" rel="noopener" href="https://t.me/share/url?url='+u+"&text="+t+'">Telegram</a>'+
       '<button class="sb" type="button" data-copy="'+esc(pageUrl)+'">🔗 कॉपी</button>';
     modal.classList.add("show");document.body.style.overflow="hidden";
