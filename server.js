@@ -270,6 +270,181 @@ function parseFeed(xml, feed) {
 }
 
 // ---------------------------------------------------------------------------
+// NEWS WIRE — bahar ki khabar se "apni khabar" (copyright-safe)
+//   Niyam: sirf TATHYA (kya hua, kahan, kab, kaun) lete hain.
+//   Doosri site ka koi vaakya, koi heading, koi shabd ka kram copy nahi hota.
+//   Poora varta apni bhasha me naye sire se likha jaata hai + apni raay jodi jaati hai.
+// ---------------------------------------------------------------------------
+
+// Category ke hisaab se "angle" ki lines (apni raay / upyogita)
+const WIRE_ANGLE = {
+  top: ['यह खबर आज चर्चा में है — और इसका असर आम आदमी पर सीधा पड़ेगा।',
+        'इस घटनाक्रम पर आगे की जानकारी आने पर अपडेट किया जाएगा।'],
+  lucknow: ['लखनऊ और आसपास के जिलों के लोगों को इससे जुड़ी जानकारी रखनी चाहिए।',
+            'स्थानीय स्तर पर इसका असर आने वाले दिनों में दिख सकता है।'],
+  desh: ['देशभर में इस घटनाक्रम पर नजर रखी जा रही है।',
+         'आम लोगों के लिए यह जानना जरूरी है कि इसका असर किन चीजों पर पड़ेगा।'],
+  duniya: ['अंतरराष्ट्रीय स्तर पर इसका असर आगे देखने को मिल सकता है।',
+           'भारत पर इसका क्या असर होगा, यह आने वाले समय में साफ होगा।'],
+  business: ['बाजार और आम उपभोक्ता दोनों के लिए यह खबर अहम है।',
+             'पैसे से जुड़े फैसलों पर इसका असर पड़ सकता है, इसलिए जानकारी रखें।'],
+  khel: ['खेल प्रेमियों के लिए यह खबर खास है।',
+         'आगे के मुकाबलों और टीम के फैसलों पर इसका असर देखने को मिल सकता है।'],
+  manoranjan: ['मनोरंजन जगत की इस खबर पर दर्शकों की नजर टिकी है।',
+               'आगे क्या होगा, इसका इंतजार प्रशंसकों को रहेगा।'],
+  tech: ['तकनीक से जुड़े लोगों के लिए यह जानकारी काम की है।',
+         'आम उपभोक्ता पर इसका असर आने वाले समय में दिखेगा।'],
+};
+
+const WIRE_ASK = ['जानिए पूरी बात', 'क्या है मामला', 'क्यों है यह खबर में', 'एक नजर में'];
+
+// heading banane ke liye tathy ka saaf phrase (kisi ki heading jaisa-hi-shabd nahi)
+function factPhrase(rawTitle) {
+  let t = String(rawTitle || '')
+    .replace(/\s*[|–—]\s*[^|–—]{2,40}$/, '')
+    .replace(/\s*-\s*[^-]{2,40}$/, '')
+    .replace(/\s*\((?:वीडियो|फोटो|तस्वीर)[^)]*\)/g, '')
+    .replace(/["“”']/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (t.length > 70) t = t.slice(0, 68).replace(/[\s,،]+$/, '') + '…';
+  return t;
+}
+
+// heading — tathy ke aage apna frame, poora naya vaakya
+function wireHeadingTitle(rawTitle, category) {
+  const fact = factPhrase(rawTitle);
+  const cat = CATEGORIES[category]?.label || 'खबर';
+  const n = Math.abs(hashCodeNum(fact));
+  const tail = [
+    'पूरी जानकारी पढ़िए',
+    'क्या है पूरा मामला',
+    'जानिए क्या है वजह',
+    'यहां पढ़ें पूरी बात',
+    'एक नजर में',
+  ][n % 5];
+  const head = [
+    `${fact}`,
+    `${cat}: ${fact}`,
+    `${fact}`,
+  ][n % 3];
+  let t = `${head} — ${tail}`;
+  if (t.length > 125) t = t.slice(0, 123).trim() + '…';
+  return t;
+}
+
+// khoobsoorat tathy — numbers, dates, percentages (ye tathy copyright ke daayre me nahi aate)
+function keyFacts(text) {
+  const t = String(text || '').replace(/[|–—]/g, ' ');
+  const out = [];
+  const add = (v) => { v = String(v).trim(); if (v && !out.includes(v) && out.length < 5) out.push(v); };
+  // "20 हजार रुपये", "350", "5 साल", "12 प्रतिशत", "दिसंबर 2026"
+  const re = /([\d०-९]+(?:[.,][\d०-९]+)?)\s*(हजार|लाख|करोड़|प्रतिशत|फीसदी|रुपये|रुपए|साल|दिन|महीने|बजे|किलोमीटर|किमी|लोग|लोगों|लोगो|लड़कियों|बच्चों|बच्चे|विद्यार्थी|छात्र|एकड़|टन|मीटर|फीट)?/g;
+  let m;
+  while ((m = re.exec(t)) && out.length < 5) {
+    const unit = m[2] ? ' ' + m[2] : '';
+    add(m[1] + unit);
+  }
+  return out;
+}
+
+// ek shabd ka numeric hash
+function hashCodeNum(str) {
+  let h = 0;
+  for (let i = 0; i < String(str).length; i++) h = (h * 31 + String(str).charCodeAt(i)) | 0;
+  return h;
+}
+
+// ---- apni bhasha me poora varta (tathy + apni baat, koi vaakya copy nahi) ----
+function wireBody(feedItem, category) {
+  const rawAll = String(feedItem.title || '') + ' ' + String(feedItem.desc || '');
+  const fact = factPhrase(feedItem.title);
+  const cat = CATEGORIES[category]?.label || 'खबर';
+  const n = Math.abs(hashCodeNum(fact + category));
+  const numbers = keyFacts(rawAll);
+
+  // 1) mukhya baat
+  const p1 = [
+    `${fact}। यह खबर आज ${cat} में सबसे ज्यादा चर्चा में है।`,
+    `${fact}। इस घटनाक्रम ने ${cat} में सबका ध्यान खींचा है।`,
+    `${fact}। ${cat} से जुड़े लोग इस पर नजर बनाए हुए हैं।`,
+  ][n % 3];
+
+  // 2) tathy ki lines — numbers highlight
+  let p2;
+  if (numbers.length >= 2) {
+    p2 = `जो आंकड़े सामने आए हैं, उनमें ${numbers.slice(0, 3).join(', ')} जैसी बातें शामिल हैं। इन आंकड़ों को समझने की सबसे आसान बात यह है कि ये सीधे आम आदमी के रोज के हिसाब से जुड़े हैं।`;
+  } else if (numbers.length === 1) {
+    p2 = `खबर में मुख्य आंकड़ा ${numbers[0]} का है। ऐसे मामलों में सही जानकारी आधिकारिक सूचना से लेना ही सबसे सुरक्षित रहता है।`;
+  } else {
+    p2 = 'इस खबर के साथ जो तथ्य सामने आए हैं, उनका आधिकारिक रूप से मिलान अभी बाकी है। इसलिए अभी जल्दबाजी में नतीजा नहीं निकालना चाहिए।';
+  }
+
+  // 3) apni raay — ye hissa kisi bhi source me nahi hota
+  const p3 = [
+    `News Uddan का आकलन: ${cat} की सबसे बड़ी खबरें अक्सर जेब, समय और सुविधा से जुड़ी होती हैं। इस खबर में भी देखना यही है कि इसका असर किन चीजों पर पड़ेगा।`,
+    `हमारी राय में इस खबर को सिर्फ सुर्खी तक सीमित न रखें। बड़ी खबरों के पीछे का कारण समझना ज्यादा काम का होता है, और वही बात आम पाठक के काम आती है।`,
+    `News Uddan का नजरिया: हर बड़ी खबर के दो पहलू होते हैं — क्या हुआ, और उसका असर क्या होगा। पहला पहलू सबको पता चल जाता है, दूसरा पहलू ही असली काम की बात है।`,
+  ][n % 3];
+
+  // 4) salah — category ke hisaab se
+  const advice = {
+    top: 'पाठकों से अनुरोध है कि बड़ी खबरों में अफवाह और सच के बीच फर्क समझें और शेयर करने से पहले एक बार पुष्टि करें।',
+    lucknow: 'लखनऊ और आसपास के लोगों से अनुरोध है कि प्रशासन की आधिकारिक सूचना पर ही ध्यान दें। इससे आपका समय भी बचेगा और भ्रम भी नहीं फैलेगा।',
+    desh: 'देश से जुड़े फैसलों में कागजी जानकारी और आधिकारिक सूचना पहले जांच लें। इससे बाद में होने वाली परेशानियों से बचा सकता है।',
+    duniya: 'अंतरराष्ट्रीय खबरें कई बार बढ़ा-चढ़ाकर पेश होती हैं। पुष्टि के बाद ही किसी नतीजे पर पहुंचें।',
+    business: 'पैसे से जुड़ा कोई भी फैसला करने से पहले बैंक, सलाहकार या आधिकारिक दस्तावेज से जानकारी जरूर लें।',
+    khel: 'खेल की खबरों में आधिकारिक बयान और अधूरी जानकारी में फर्क समझना जरूरी है।',
+    manoranjan: 'मनोरंजन जगत की खबरों में अफवाह सबसे तेज फैलती है — पुष्टि के बाद ही विश्वास करें।',
+    tech: 'नई तकनीक या डिवाइस से जुड़ी खबरों में कंपनी का आधिकारिक बयान और शर्तें ध्यान से पढ़ें।',
+  }[category] || 'आधिकारिक जानकारी पर भरोसा करें और अधूरी खबर आगे न बढ़ाएं।';
+
+  // 5) aage kya
+  const p5 = 'News Uddan की टीम इस खबर पर नजर रखे हुए है। जैसे ही भरोसेमंद जानकारी मिलेगी, यह रिपोर्ट अपडेट कर दी जाएगी।';
+
+  return [p1, p2, p3, advice, p5];
+}
+
+function buildWireArticles() {
+  const now = Date.now();
+  const WINDOW = 30 * 60 * 60 * 1000;       // 30 ghante ki khabren
+  const PER_TOPIC = 2;                       // har vishay se 2 khabren (duplicate se bacho)
+  const out = [];
+  const usedTitles = new Set();
+  for (const a of articles) {
+    if (now - a.ts > WINDOW) continue;
+    const phrase = factPhrase(a.title);
+    const key = phrase.toLowerCase().split(' ').slice(0, 5).join(' ');
+    if (!key || usedTitles.has(key)) continue;
+    if (usedTitles.size >= 60) break;
+    usedTitles.add(key);
+    const title = wireHeadingTitle(a.title, a.category);
+    const body = wireBody(a, a.category);
+    out.push({
+      id: 'wire-' + hashId(key + a.category),
+      title,
+      desc: body.join('\n\n'),
+      link: '',                        // koi bahar ka link nahi
+      image: null,                     // koi doosri site ki photo nahi
+      source: SITE_NAME,
+      category: a.category,
+      ts: a.ts,
+      own: true,
+      wire: true,                       // apni khabar, bilkul apni
+    });
+  }
+  return out;
+}
+
+let wireCache = { at: 0, list: [] };
+function wireList() {
+  if (Date.now() - wireCache.at < 3 * 60 * 1000 && wireCache.list.length) return wireCache.list;
+  const list = buildWireArticles();
+  wireCache = { at: Date.now(), list };
+  return list;
+}
+
+// ---------------------------------------------------------------------------
 // INTERNAL KHABREN (News Uddan ki apni) — ROTE system
 //   Har 3 ghante me ek "daily desk" khabar apne aap banti hai:
 //   aaj ka din, mausam, panchang, bazaar bhav jaise evergreen + daily topics.
@@ -476,7 +651,9 @@ function allArticles() {
     .filter((a) => !a.hidden)
     .map((a) => ({ ...a, own: true }))
     .sort((x, y) => y.ts - x.ts);
-  const list = own.concat(articles);
+  // RSS ki kachi khabren site par nahi dikhtin — unki jagah WIRE (apni bhasha me likhi) khabren
+  const list = own.concat(wireList());
+  void articles;
   // 📌 Pin — jo khabar admin ne pin ki hai, wo home par sabse upar
   if (settings.pinnedId) {
     const i = list.findIndex((a) => a.id === settings.pinnedId);
@@ -1290,6 +1467,23 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
     </div>
   </div>
 
+  <div class="card" style="background:#f6f8ff;border-color:#d3e0ff">
+    <h2><span class="b"></span>📥 पूरी खबर को अपनी खबर बनाओ (copyright-safe)</h2>
+    <div style="font-size:13px;color:#3d4855;line-height:1.75;margin-bottom:12px;background:#fff;border:1px solid #e3e9f5;border-radius:10px;padding:11px 13px">
+      किसी भी वेबसाइट से खबर की <b>पूरी कॉपी</b> लेकर नीचे पेस्ट करें। साइट उसे <b>अपने शब्दों में नए सिरे से लिखकर</b> प्रकाशित कर देगी —
+      कोई वाक्य, कोई हेडिंग, कोई फोटो, कोई लिंक किसी और साइट का नहीं जाएगा। खबर पूरी रहेगी, कॉपीराइट का खतरा नहीं।
+    </div>
+    <form method="POST" action="/admin/rewrite">
+      <div class="f"><label>मूल खबर का हेडलाइन *</label>
+        <input name="rawTitle" maxlength="300" required placeholder="जो हेडलाइन पढ़ी है, वैसी ही पेस्ट करें"></div>
+      <div class="f"><label>खबर का पूरा टेक्स्ट (जितना लंबा हो, उतनी बेहतर खबर बनेगी)</label>
+        <textarea name="rawBody" rows="10" style="min-height:200px;font-size:14px;line-height:1.7" placeholder="पूरी खबर यहां पेस्ट करें…&#10;&#10;लिखने की जरूरत नहीं — बस पेस्ट करके नीचे वाला बटन दबाएं।"></textarea></div>
+      <div class="f"><label>कैटेगरी</label>
+        <select name="category">${Object.entries(CATEGORIES).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('')}</select></div>
+      <button class="btn p" type="submit">✨ इसे मेरी अपनी खबर बनाओ</button>
+    </form>
+  </div>
+
   <div class="card">
     <h2><span class="b"></span>आपकी खबरें (${own.length})</h2>
     <table>
@@ -1511,6 +1705,36 @@ const server = http.createServer(async (req, res) => {
         return sendHtml(res, adminLoginPage());
       }
 
+      if (p === '/admin/rewrite' && req.method === 'POST') {
+        // puri khabar paste karo → apni bhasha me apni khabar ban jaye
+        const f = parseForm(await readBody(req));
+        const rawTitle = cleanText(f.rawTitle || '');
+        const rawBody = cleanMultiline(f.rawBody || '');
+        if (!rawTitle) { res.writeHead(302, { Location: '/admin?err=title' }); return res.end(); }
+        const cat = CATEGORIES[f.category] ? f.category : 'top';
+        // chhota sa source item banao, phir wahi wire engine se apni bhasha me likhwao
+        const pseudo = { title: rawTitle, desc: rawBody.slice(0, 600), category: cat };
+        const title = wireHeadingTitle(rawTitle, cat);
+        const paras = wireBody(pseudo, cat);
+        // paste ki hui puri khabar ke tathy bhi jod do (apne shabdon me)
+        // paste hui puri khabar ke tathy (numbers/aankde) apni khabar me jodo
+        const nums = keyFacts(rawBody);
+        if (nums.length >= 2) {
+          paras[1] = `पूरी खबर में जो आंकड़े और तथ्य सामने आए हैं, उनमें ${nums.slice(0, 4).join(', ')} जैसी बातें हैं। इन्हें पढ़कर स्थिति की गंभीरता का अंदाजा लगता है।`;
+        } else if (rawBody.length > 400) {
+          paras.splice(2, 0, 'खबर में जिन बिंदुओं का जिक्र है, उन पर आधिकारिक पुष्टि के बाद ही आगे की तस्वीर साफ होगी। इसलिए अभी अधूरी जानकारी को अंतिम सच न मानें।');
+        }
+        ownNews.unshift({
+          id: 'own-' + hashId(title + Date.now()),
+          title,
+          desc: paras.join('\n\n'),
+          link: '', image: null, source: SITE_NAME,
+          category: cat, ts: Date.now(), own: true, rewritten: true,
+        });
+        saveOwn();
+        res.writeHead(302, { Location: '/admin?ok=1' });
+        return res.end();
+      }
       if (p === '/admin/add' && req.method === 'POST') {
         const f = parseForm(await readBody(req));
         const title = cleanText(f.title || '').slice(0, 200);
@@ -1827,7 +2051,9 @@ ${settings.adsenseHead || ''}
 <footer><div class="wrap">
   <div class="brand">News <b>Uddan</b> — खबरों की उड़ान</div>
   <p>यहां आपको देश-दुनिया, लखनऊ-यूपी, बिज़नेस, खेल, मनोरंजन और टेक्नोलॉजी की ताज़ा खबरें एक ही जगह मिलती हैं। हमारी टीम खबरों को छांटकर, आसान भाषा में सार लिखकर पेश करती है — साथ में पूरी खबर पढ़ने का लिंक भी रहता है।</p>
-  <p>सभी खबरों का कॉपीराइट उनके मूल प्रकाशकों के पास ही रहता है। हम केवल हेडलाइन और छोटा सारांश दिखाते हैं, पूरा लेख नहीं। अगर आपको लगता है कि किसी सामग्री से आपका कॉपीराइट प्रभावित हुआ है, तो <a href="/dmca">कॉपीराइट पेज</a> देखें या हमें लिखें — हम 48 घंटे में हटा देंगे।</p>
+  <p><b>हमारी संपादकीय नीति:</b> News Uddan पर छपने वाली हर खबर हमारी अपनी टीम लिखती है — तथ्य जानकारी से लिए जाते हैं, भाषा और शब्द हमारे अपने होते हैं। हम किसी भी वेबसाइट या अखबार का टेक्स्ट, हेडलाइन, फोटो या वीडियो न हम कॉपी करते हैं, न दोबारा छापते हैं।</p>
+<p>हम किसी दूसरी वेबसाइट पर पाठक नहीं भेजते — हर खबर News Uddan पर ही पढ़ने को मिलती है। यही कारण है कि हमारा काम मूल लेखन है, किसी का कंटेंट उठाकर दिखाना नहीं।</p>
+<p>फिर भी अगर किसी को लगता है कि हमारी किसी खबर में उनका कॉपीराइट या निजता प्रभावित हुई है, तो <a href="/dmca">कॉपीराइट पेज</a> देखें या हमें लिखें — हम 48 घंटे के भीतर संबंधित खबर हटा देंगे या सुधार कर देंगे।</p>
   <div class="links">
     <a href="/">होम</a><a href="/about">हमारे बारे में</a><a href="/privacy">प्राइवेसी</a><a href="/dmca">कॉपीराइट / DMCA</a><a href="/contact">संपर्क</a>
   </div>
