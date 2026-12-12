@@ -571,6 +571,13 @@ let settings = {
   tgUser: '',                      // Telegram username (bina @)
   tgPhone: '',                     // ya Telegram number (91XXXXXXXXXX)
   tgChannel: '',                   // Telegram channel link (optional)
+  ghToken: '',                     // GitHub token (fine-grained, sirf is repo ke liye)
+  ghRepo: '',                      // jaise: anilkumarshukla16031966-droid/news-uddan
+  ghPath: 'data/own-news.json',    // repo me kahan save ho
+  autoBackup: '1',                 // '1' = automatic backup chalu
+  lastBackup: 0,
+  lastBackupOk: '',
+  lastBackupErr: '',
 };
 
 function ensureDir() {
@@ -608,8 +615,19 @@ function saveToDisk() {
     saveJson(DATA_FILE, { lastUpdated, feedStats, articles: articles.slice(0, MAX_ARTICLES) });
   }, 1000);
 }
-function saveOwn() { saveJson(OWN_FILE, { items: ownNews }); }
-function saveSettings() { saveJson(SETTINGS_FILE, settings); }
+const cloudTimer = { t: null };
+function queueCloudSave() {
+  if (!ghReady() || settings.autoBackup !== '1') return;
+  if (cloudTimer.t) clearTimeout(cloudTimer.t);
+  cloudTimer.t = setTimeout(() => { cloudTimer.t = null; cloudSave(); }, 20000);   // 20 sec baad
+}
+function saveOwn() { saveJson(OWN_FILE, { items: ownNews }); queueCloudSave(); }
+function saveSettings(noCloud) { saveJson(SETTINGS_FILE, settings); if (!noCloud) queueCloudSaveSoon(); }
+function queueCloudSaveSoon() {
+  if (!ghReady()) return;
+  if (cloudTimer.t) clearTimeout(cloudTimer.t);
+  cloudTimer.t = setTimeout(() => { cloudTimer.t = null; cloudSave(); }, 25000);
+}
 
 let refreshing = false;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -1553,8 +1571,21 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
     </table>
   </div>
 
+  <div class="card" style="background:${ghReady() ? '#f2fbf7' : '#fff8f0'};border-color:${ghReady() ? '#c9ecdd' : '#ffd9b3'}">
+    <h2><span class="b"></span>${ghReady() ? '☁️ डेटा सुरक्षित है (ऑटो-बैकअप चालू)' : '💾 बैकअप सेट नहीं है'}</h2>
+    <div style="font-size:13.5px;line-height:1.85;color:#33414a">
+      ${ghReady()
+        ? `✅ आपकी <b>${ownNews.length}</b> खबरें और सेटिंग GitHub पर सेव हो रही हैं।<br>
+           🕒 पिछला बैकअप: <b>${settings.lastBackup ? new Date(settings.lastBackup).toLocaleString('hi-IN') : 'पहला बैकअप बाकी'}</b>${settings.lastBackupOk ? ' · ' + esc(settings.lastBackupOk) : ''}<br>
+           🔄 साइट रीस्टार्ट होने पर खबरें <b>अपने आप वापस</b> आ जाती हैं — बटन दबाने की ज़रूरत नहीं।<br>
+           ${settings.lastBackupErr ? `<span style="color:#b91c1c">⚠️ पिछली गड़बड़: ${esc(settings.lastBackupErr)}</span>` : '<span style="color:#0f766e">कोई गड़बड़ नहीं</span>'}`
+        : `अभी हर बदलाव सिर्फ़ सर्वर की मेमोरी में है — रीस्टार्ट पर चला जाएगा।<br>
+           <b>एक बार</b> नीचे विज्ञापन सेटिंग में GitHub token भर दो, फिर बैकअप हमेशा अपने आप होता रहेगा।`}
+    </div>
+  </div>
+
   <div class="card" style="background:#fff8f0;border-color:#ffd9b3">
-    <h2><span class="b"></span>💾 बैकअप — सबसे ज़रूरी (रोज़ करें)</h2>
+    <h2><span class="b"></span>💾 मैनुअल बैकअप (वैकल्पिक)</h2>
     <div style="font-size:13px;color:#5a4020;line-height:1.75;margin-bottom:11px">
       Render का फ्री प्लान हर बार नई फाइल से शुरू होता है। इसलिए <b>नई खबरें डालने के बाद</b> यह बटन दबाकर बैकअप रखें।
       बैकअप में आपकी सारी खबरें, विज्ञापन सेटिंग और आंकड़े आ जाते हैं।
@@ -1562,6 +1593,27 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
     <div style="display:flex;gap:9px;flex-wrap:wrap;margin-bottom:13px">
       <a class="btn" href="/admin/backup" style="background:#0f766e;text-decoration:none;display:inline-block;width:auto;padding:12px 20px">⬇️ बैकअप डाउनलोड करें (${ownNews.length} खबरें)</a>
     </div>
+    <div style="margin:14px 0 6px;padding:13px;background:#fff;border:1px solid #ffe0b3;border-radius:11px">
+      <div style="font-weight:800;font-size:14px;color:#7a4a00;margin-bottom:6px">☁️ ऑटो-बैकअप (GitHub पर) — बटन दबाने की ज़रूरत नहीं</div>
+      <div style="font-size:12.5px;color:#6b4c1f;line-height:1.7;margin-bottom:9px">
+        एक बार सेट कर दो, फिर <b>हर बदलाव के 20 सेकंड बाद</b> आपकी खबरें अपने आप GitHub पर सेव हो जाएंगी।
+        साइट रीस्टार्ट होने पर वो अपने आप वापस आ जाएंगी।
+      </div>
+      ${ghReady()
+        ? `<div style="font-size:12.5px;line-height:1.8;color:#33414a">
+             <b>स्थिति:</b> ${settings.lastBackupOk ? `<span style="color:#0f766e">✅ चालू — पिछला बैकअप ${new Date(settings.lastBackup).toLocaleString('hi-IN')}</span>` : '<span style="color:#b45309">सेट है, पहला बैकअप बाकी</span>'}<br>
+             ${settings.lastBackupErr ? `<span style="color:#b91c1c">पिछली गड़बड़: ${esc(settings.lastBackupErr)}</span><br>` : ''}
+             <b>रिपो:</b> <code>${esc(settings.ghRepo)}</code> · <b>फाइल:</b> <code>${esc(settings.ghPath)}</code>
+           </div>
+           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+             <a class="btn" href="/admin/cloudsave" style="background:#0f766e;color:#fff;text-decoration:none;width:auto;padding:11px 18px;display:inline-block">☁️ अभी बैकअप करो</a>
+             <a class="btn" href="/admin/cloudload" style="background:#2f6fed;color:#fff;text-decoration:none;width:auto;padding:11px 18px;display:inline-block">♻️ GitHub से वापस लाओ</a>
+           </div>`
+        : `<div style="font-size:12.5px;color:#7a5200;background:#fff8e6;border:1px solid #ffe0a3;border-radius:8px;padding:9px 11px;line-height:1.7">
+             अभी सेट नहीं है। नीचे विज्ञापन सेटिंग में <b>GitHub token</b> और <b>repo</b> भरें (एक बार का काम)।
+           </div>`}
+    </div>
+
     <form method="POST" action="/admin/restore" enctype="text/plain">
       <div class="f"><label>बैकअप वापस लगाएं — फाइल खोलकर पूरा टेक्स्ट यहां पेस्ट करें</label>
         <textarea name="backupJson" rows="4" placeholder='{"at":12345,"ownNews":[…]}' style="min-height:90px;font-family:monospace;font-size:11px"></textarea></div>
@@ -1611,6 +1663,21 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
         <div class="hint">91 + 10 अंक, कोई स्पेस नहीं। जैसे <b>919876543210</b> → t.me/+919876543210</div></div>
       <div class="f"><label>📢 Telegram channel link (optional — साइट पर "हमारा चैनल" बनेगा)</label>
         <input name="tgChannel" value="${esc(settings.tgChannel || '')}" placeholder="https://t.me/NewsUddan"></div>
+      <div class="f"><label>☁️ GitHub token (ऑटो-बैकअप के लिए — sirf is repo ka)</label>
+        <input name="ghToken" value="${esc(settings.ghToken || '')}" placeholder="github_pat_…" autocomplete="off">
+        <div class="hint">github.com → Settings → Developer settings → <b>Personal access tokens → Fine-grained tokens</b> → New token →
+          Repository access: <b>Only select repositories</b> → <b>news-uddan</b> chuno →
+          Permissions: <b>Contents = Read and write</b> → Generate → token copy karke yahan paste karo.</div></div>
+      <div class="f"><label>☁️ GitHub repo</label>
+        <input name="ghRepo" value="${esc(settings.ghRepo || 'anilkumarshukla16031966-droid/news-uddan')}" placeholder="user/repo"></div>
+      <div class="f"><label>☁️ बैकअप फाइल का रास्ता</label>
+        <input name="ghPath" value="${esc(settings.ghPath || 'data/own-news.json')}" placeholder="data/own-news.json">
+        <div class="hint">इसी नाम से repo में फाइल बनेगी — उसे छेड़ना नहीं।</div></div>
+      <div class="f"><label>☁️ ऑटो-बैकअप</label>
+        <select name="autoBackup">
+          <option value="1"${settings.autoBackup !== '0' ? ' selected' : ''}>चालू रखो (recommended)</option>
+          <option value="0"${settings.autoBackup === '0' ? ' selected' : ''}>बंद रखो</option>
+        </select></div>
       <div class="f"><label>ads.txt का कंटेंट (कोई ad network approve हो तो यहां paste करें)</label>
         <textarea name="adsTxt" placeholder="google.com, pub-XXXX, DIRECT, f08c47fec0942fa0">${esc(settings.adsTxt || '')}</textarea>
         <div class="hint">यह साइट के /ads.txt पर दिखेगा। AdSense/Adsterra दोनों को यह चाहिए होता है।</div></div>
@@ -1705,6 +1772,129 @@ function sitemap() {
 }
 
 // ---------------------------------------------------------------------------
+// CLOUD BACKUP (GitHub) — Render restart hone par bhi khabren wapas aa jayengi
+//   Render ka disk pakka nahi hai, isliye data GitHub me rakhte hain.
+//   Token sirf is repo ke liye (fine-grained) — admin me bharo.
+// ---------------------------------------------------------------------------
+let cloudSaving = false;
+
+function ghReady() {
+  return !!(settings.ghToken && settings.ghRepo && settings.ghPath);
+}
+
+function b64(str) { return Buffer.from(str, 'utf8').toString('base64'); }
+function unb64(str) { return Buffer.from(str, 'base64').toString('utf8'); }
+
+async function ghRequest(pathName, opts = {}) {
+  const res = await fetch('https://api.github.com' + pathName, {
+    ...opts,
+    headers: {
+      Authorization: 'Bearer ' + settings.ghToken,
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'Content-Type': 'application/json',
+      'User-Agent': 'NewsUddan',
+      ...(opts.headers || {}),
+    },
+  });
+  const txt = await res.text();
+  let data = null;
+  try { data = JSON.parse(txt); } catch (e) { data = { raw: txt.slice(0, 200) }; }
+  return { ok: res.ok, status: res.status, data };
+}
+
+async function cloudSave(force = false) {
+  if (!ghReady() || cloudSaving) return false;
+  if (!force && settings.autoBackup !== '1') return false;
+  cloudSaving = true;
+  const t0 = Date.now();
+  try {
+    const payload = JSON.stringify({
+      at: Date.now(),
+      ownNews,
+      settings: { ...settings, ghToken: '' },   // token kabhi backup me nahi jata
+      analytics: { totalViews: analytics.totalViews, days: analytics.days, since: analytics.since },
+    });
+    const pathName = '/repos/' + settings.ghRepo + '/contents/' + settings.ghPath;
+    // pehle current sha lo
+    const cur = await ghRequest(pathName + '?ref=main', { method: 'GET' });
+    const sha = cur.ok && cur.data && cur.data.sha ? cur.data.sha : undefined;
+    const body = {
+      message: 'data backup ' + new Date().toISOString(),
+      content: b64(payload),
+      branch: 'main',
+    };
+    if (sha) body.sha = sha;
+    const put = await ghRequest(pathName, { method: 'PUT', body: JSON.stringify(body) });
+    if (!put.ok) throw new Error('GitHub ' + put.status + ' ' + JSON.stringify(put.data).slice(0, 160));
+    settings.lastBackup = Date.now();
+    settings.lastBackupOk = `${ownNews.length} khabren · ${Math.round((Date.now() - t0) / 100) / 10}s`;
+    settings.lastBackupErr = '';
+    saveSettings(true);
+    console.log('[cloud] backup OK —', settings.lastBackupOk);
+    return true;
+  } catch (e) {
+    settings.lastBackupErr = String(e.message || e).slice(0, 200);
+    saveSettings(true);
+    console.log('[cloud] backup FAIL —', settings.lastBackupErr);
+    return false;
+  } finally {
+    cloudSaving = false;
+  }
+}
+
+async function cloudLoad() {
+  if (!ghReady()) return false;
+  try {
+    const pathName = '/repos/' + settings.ghRepo + '/contents/' + settings.ghPath + '?ref=main';
+    const r = await ghRequest(pathName, { method: 'GET' });
+    if (!r.ok || !r.data || !r.data.content) return false;
+    const data = JSON.parse(unb64(r.data.content));
+    if (Array.isArray(data.ownNews) && data.ownNews.length) {
+      const have = new Set(ownNews.map((a) => a.id));
+      let added = 0;
+      for (const a of data.ownNews) if (!have.has(a.id)) { ownNews.push(a); added++; }
+      ownNews.sort((x, y) => y.ts - x.ts);
+      saveOwn();
+      console.log(`[cloud] restore — ${added} khabren wapas mili (total ${ownNews.length})`);
+    }
+    if (data.settings && typeof data.settings === 'object') {
+      const keepToken = settings.ghToken;
+      settings = { ...settings, ...data.settings, ghToken: keepToken };
+      saveSettings(true);
+    }
+    if (data.analytics && data.analytics.days) {
+      // analytics merge — purana + naya
+      for (const d of Object.keys(data.analytics.days)) {
+        if (!analytics.days[d]) { analytics.days[d] = data.analytics.days[d]; continue; }
+        const a = analytics.days[d], b = data.analytics.days[d];
+        a.views = Math.max(a.views || 0, b.views || 0);
+        Object.assign(a.visitors || (a.visitors = {}), b.visitors || {});
+        Object.assign(a.paths || (a.paths = {}), b.paths || {});
+        Object.assign(a.refs || (a.refs = {}), b.refs || {});
+        Object.assign(a.articles || (a.articles = {}), b.articles || {});
+      }
+      analytics.totalViews = Math.max(analytics.totalViews || 0, data.analytics.totalViews || 0);
+      saveJson(ANALYTICS_FILE, analytics);
+      console.log('[cloud] analytics merge ho gaya');
+    }
+    return true;
+  } catch (e) {
+    console.log('[cloud] restore fail —', e.message);
+    return false;
+  }
+}
+
+// boot par cloud se wapas laao
+async function bootCloud() {
+  if (!ghReady()) {
+    console.log('[cloud] token nahi hai — abhi local backup par chal raha hai');
+    return;
+  }
+  await cloudLoad();
+}
+
+// ---------------------------------------------------------------------------
 // HTTP server
 // ---------------------------------------------------------------------------
 const MIME = {
@@ -1790,6 +1980,22 @@ const server = http.createServer(async (req, res) => {
         return sendHtml(res, adminLoginPage());
       }
 
+      if (p === '/admin/cloudsave') {
+        (async () => {
+          const ok = await cloudSave(true);
+          res.writeHead(302, { Location: '/admin?ok=' + (ok ? 'cloud' : 'clouderr') });
+          res.end();
+        })();
+        return;
+      }
+      if (p === '/admin/cloudload') {
+        (async () => {
+          const ok = await cloudLoad();
+          res.writeHead(302, { Location: '/admin?ok=' + (ok ? 'cloudload' : 'clouderr') });
+          res.end();
+        })();
+        return;
+      }
       if (p === '/admin/backup') {
         // saara data ek JSON file me download
         const dump = { at: Date.now(), ownNews, settings, analytics };
@@ -1893,6 +2099,10 @@ const server = http.createServer(async (req, res) => {
         settings.tgUser = (f.tgUser || '').replace(/^@/, '').replace(/[^A-Za-z0-9_]/g, '');
         settings.tgPhone = (f.tgPhone || '').replace(/[^0-9]/g, '');
         settings.tgChannel = (f.tgChannel || '').trim();
+        settings.ghToken = (f.ghToken || '').trim();
+        settings.ghRepo = (f.ghRepo || '').trim().replace(/^https?:\/\/github\.com\//, '').replace(/\.git$/, '');
+        settings.ghPath = (f.ghPath || 'data/own-news.json').trim().replace(/^\/+/, '');
+        settings.autoBackup = f.autoBackup === '0' ? '0' : '1';
         settings.adTop = f.adTop || '';
         settings.adInArticle = f.adInArticle || '';
         settings.adSidebar = f.adSidebar || '';
@@ -2392,9 +2602,16 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log(`\n  ⚡ NEWS UDDAN v2 live → http://0.0.0.0:${PORT}`);
   console.log(`  📰 ${allArticles().length} articles | admin: /admin (pass: ${process.env.ADMIN_PASS ? 'env se' : ADMIN_PASS})`);
   console.log(`  🔄 refresh har ${REFRESH_MS / 60000} min\n`);
-  // apni daily khabren turant daalo (desk engine)
-  try { seedDailyDesk(); } catch (e) { console.log('[desk] fail', e.message); }
+  // pehle GitHub se data wapas laao (redeploy ke baad khabren na khoyein)
+  // pehle GitHub se data wapas laao, phir desk khabren, phir feeds
+  bootCloud()
+    .then(() => { try { seedDailyDesk(); } catch (e) {} })
+    .catch(() => {})
+    .finally(() => { refreshAll(); });
+
+  // har 30 min me cloud backup (agla backup)
+  setInterval(() => { cloudSave(); }, 30 * 60 * 1000);
+  // har 15 min me desk khabren
   setInterval(() => { try { seedDailyDesk(); } catch (e) {} }, 15 * 60 * 1000);
-  refreshAll();
   setInterval(refreshAll, REFRESH_MS);
 });
