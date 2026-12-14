@@ -1,0 +1,240 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const root = __dirname;
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'news-uddan-admin-workflow-'));
+const dataDir = path.join(scratch, 'data');
+const mediaDir = path.join(scratch, 'verified-test-media');
+fs.mkdirSync(dataDir, { recursive: true });
+const originalStory = {
+  id: 'own-sentinel', title: 'मौजूदा खबर सुरक्षित', desc: 'यह पहले से मौजूद मूल खबर है।',
+  category: 'lucknow', categories: ['lucknow'], state: 'uttar-pradesh', district: 'Lucknow',
+  image: null, translations: { en:{title:'Legacy translation',desc:'Old translated text'}, aw:{title:'पुरानी अवधी',desc:'पुराना अनुवाद'} }, originalLanguage: 'hi', readerLanguages: ['hi','en','aw'],
+  byline: 'News Uddan Team', source: 'News Uddan', ts: 1700000000000, own: true,
+};
+fs.writeFileSync(path.join(dataDir, 'own-news.json'), JSON.stringify({ items: [originalStory] }));
+fs.writeFileSync(path.join(dataDir, 'settings.json'), JSON.stringify({
+  adsenseHead: '<script>custom-head</script>', autoNews: '1',
+}));
+fs.writeFileSync(path.join(dataDir, 'analytics.json'), JSON.stringify({ totalViews: 7, days: {}, since: 1700000000000 }));
+
+let child;
+let baseUrl;
+let cookie = '';
+let childOutput = '';
+
+test.before(async () => {
+  const env = {
+    PATH: process.env.PATH || '/usr/bin:/bin', HOME: process.env.HOME || '/tmp',
+    PORT: '0', NODE_ENV: 'test', ADMIN_PASS: 'workflow-test-password',
+    DATA_DIR: dataDir, PRIVATE_BACKUP_DIR: path.join(dataDir, '.private-backups'),
+    SITE_URL: 'http://127.0.0.1', NEWS_UDDAN_TEST_MODE: '1',
+    AUTO_NEWS_ENABLED: '0', AUTO_PUBLISH_ENABLED: '0', AUTO_TRANSLATION_ENABLED: '0',
+    TELEGRAM_ENABLED: '0', ON_DEMAND_VIDEO_ENABLED: '0',
+    MEDIA_ENABLED: '1', MEDIA_PERSISTENT_STORAGE_VERIFIED: '1', MEDIA_DIR: mediaDir,
+    MEDIA_MAX_BYTES: '50000000', MEDIA_MAX_IMAGE_BYTES: '10485760', MEDIA_MAX_VIDEO_BYTES: '1000000',
+    MEDIA_DAILY_VIDEO_LIMIT: '3', MEDIA_RESERVE_BYTES: '1',
+  };
+  child = spawn(process.execPath, [path.join(root, 'server.js')], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  await new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => { if (!settled) { settled = true; reject(new Error(`server startup timeout: ${childOutput}`)); } }, 12000);
+    const collect = (chunk) => {
+      childOutput += chunk.toString();
+      const match = childOutput.match(/NEWS UDDAN v2 live → http:\/\/0\.0\.0\.0:(\d+)/);
+      if (match && !settled) { settled = true; clearTimeout(timer); baseUrl = `http://127.0.0.1:${match[1]}`; resolve(); }
+    };
+    child.stdout.on('data', collect);
+    child.stderr.on('data', collect);
+    child.on('error', (e) => { if (!settled) { settled = true; clearTimeout(timer); reject(e); } });
+    child.on('exit', (code) => { if (!settled) { settled = true; clearTimeout(timer); reject(new Error(`server exited ${code}: ${childOutput}`)); } });
+  });
+  const login = await fetch(`${baseUrl}/admin/login`, {
+    method: 'POST', redirect: 'manual',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ pass: 'workflow-test-password' }),
+  });
+  assert.equal(login.status, 302);
+  cookie = String(login.headers.get('set-cookie') || '').split(';')[0];
+  assert.match(cookie, /^uddan_admin=/);
+});
+
+test.after(async () => {
+  if (child && child.exitCode == null) {
+    child.kill('SIGTERM');
+    await new Promise((resolve) => child.once('exit', resolve));
+  }
+  fs.rmSync(scratch, { recursive: true, force: true });
+});
+
+function adminFetch(urlPath, options = {}) {
+  const headers = { ...(options.headers || {}), cookie };
+  return fetch(`${baseUrl}${urlPath}`, { ...options, headers, redirect: options.redirect || 'manual' });
+}
+function readOwnNews() {
+  return JSON.parse(fs.readFileSync(path.join(dataDir, 'own-news.json'), 'utf8')).items;
+}
+function form(values) { return new URLSearchParams(values); }
+
+test('Admin authentication and readiness report fail-closed translation plus verified test storage', async () => {
+  const unauthorized = await fetch(`${baseUrl}/api/admin/readiness`);
+  assert.equal(unauthorized.status, 401);
+  const response = await adminFetch('/api/admin/readiness');
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.translationEnabled, false);
+  assert.equal(body.translationReady, false);
+  assert.equal(body.dataWriteSafe, true);
+  assert.equal(body.settingsWriteSafe, true);
+  assert.equal(body.telegramConfigured, false);
+  assert.equal(body.storage.enabled, true);
+  assert.ok(body.storage.diskBytes > 0);
+  assert.equal(body.onDemandVideo.enabled, false);
+});
+
+test('Telegram webhook is wired but refuses requests until credentials and allowlist are configured', async () => {
+  const method = await fetch(`${baseUrl}/telegram/webhook`);
+  assert.equal(method.status, 405);
+  const disabled = await fetch(`${baseUrl}/telegram/webhook`, {
+    method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({update_id:1}),
+  });
+  assert.equal(disabled.status, 503);
+  assert.equal((await disabled.json()).error, 'TELEGRAM_NOT_CONFIGURED');
+});
+
+test('Search sits above Edit controls; saved overrides persist and missing ad defaults load', async () => {
+  const response = await adminFetch('/admin?edit=own-sentinel');
+  assert.equal(response.status, 200);
+  const html = await response.text();
+  const adminScript = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1]).find((x) => x.includes('storyThumbFile'));
+  assert.ok(adminScript);
+  assert.doesNotThrow(() => new Function(adminScript));
+  assert.ok(html.indexOf('id="ownNewsSearch"') < html.indexOf('href="/admin?edit=own-sentinel#storyForm"'));
+  assert.match(html, /name="id" value="own-sentinel"/);
+  assert.ok(html.includes('&lt;script&gt;custom-head&lt;/script&gt;</textarea>'));
+  assert.match(html, /name="adsenseClient" value="ca-pub-6420078192014556"/);
+  assert.match(html, /name="tgUser" value="UddanAad"/);
+  assert.match(html, /name="tgPhone" value="919628735293"/);
+  assert.ok(html.includes('ae82a1257fa19f260bb8263cc478dd95'));
+  assert.ok(html.includes('6113e08ddc31971da8db8ff4456347ae'));
+  const articleHtml = await (await fetch(`${baseUrl}/news/own-sentinel`)).text();
+  assert.ok(articleHtml.includes('sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"'));
+  assert.ok(articleHtml.includes('ae82a1257fa19f260bb8263cc478dd95'));
+});
+
+test('Admin settings save persists explicit overrides and intentional blanks', async () => {
+  const response = await adminFetch('/admin/ads', {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: form({ adsenseHead: '', adsenseClient: 'ca-pub-custom', adTop: '', adBottom: 'custom-mobile', tgUser: '@UddanEditor', tgPhone: '919000000000', autoNews: '1' }),
+  });
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('location'), '/admin?ok=1');
+  const saved = JSON.parse(fs.readFileSync(path.join(dataDir, 'settings.json'), 'utf8'));
+  assert.equal(saved.adsenseHead, '');
+  assert.equal(saved.adsenseClient, 'ca-pub-custom');
+  assert.equal(saved.adTop, '');
+  assert.equal(saved.adBottom, 'custom-mobile');
+  assert.equal(saved.tgUser, 'UddanEditor');
+  assert.equal(saved.tgPhone, '919000000000');
+  assert.equal(saved.autoNews, '0');
+});
+
+test('Hindi story creation appends without losing older news; non-Hindi story blocks if translation is not configured', async () => {
+  const created = await adminFetch('/admin/add', {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: form({ title: 'नई सुरक्षित खबर', desc: 'यह नई खबर मूल भाषा में पूरी सुरक्षित रहेगी।', category: 'top', state: 'uttar-pradesh', image: '' }),
+  });
+  assert.equal(created.status, 302);
+  assert.equal(created.headers.get('location'), '/admin?ok=1');
+  let items = readOwnNews();
+  assert.equal(items.length, 2);
+  assert.equal(items.some((x) => x.id === 'own-sentinel' && x.title === originalStory.title), true);
+  const newStory = items.find((x) => x.title === 'नई सुरक्षित खबर');
+  assert.ok(newStory);
+  assert.equal(newStory.desc, 'यह नई खबर मूल भाषा में पूरी सुरक्षित रहेगी।');
+  assert.equal(newStory.originalLanguage, 'hi');
+  assert.deepEqual(newStory.readerLanguages, ['hi']);
+  assert.equal(newStory.byline, 'News Uddan Team');
+  const privateBackupDir = path.join(dataDir, '.private-backups');
+  const backupNames = fs.readdirSync(privateBackupDir).filter((name) => name.startsWith('own-news.'));
+  assert.ok(backupNames.length > 0);
+  assert.equal(fs.statSync(path.join(privateBackupDir, backupNames[0])).mode & 0o777, 0o600);
+  assert.equal((await fetch(`${baseUrl}/data/.private-backups/${backupNames[0]}`, { redirect:'manual' })).status, 302);
+
+  const blocked = await adminFetch('/admin/add', {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: form({ title: 'An English source headline', desc: 'The original English reporting text.', category: 'top', state: 'Bihar', image: '' }),
+  });
+  assert.equal(blocked.status, 302);
+  assert.match(blocked.headers.get('location'), /err=translations/);
+  items = readOwnNews();
+  assert.equal(items.length, 2);
+  assert.equal(items.some((x) => x.title === 'An English source headline'), false);
+});
+
+test('Thumbnail upload is authenticated; editing changes only the selected story and removal does not delete the file/news', async () => {
+  const unauthorized = await fetch(`${baseUrl}/admin/media/upload?kind=thumbnail`, {
+    method: 'POST', headers: { 'content-type': 'image/jpeg' }, body: Buffer.from([0xff,0xd8,0xff,0x00]), redirect: 'manual',
+  });
+  assert.equal(unauthorized.status, 302);
+
+  const imageBytes = Buffer.from([0xff,0xd8,0xff,0x00,0x11,0x22]);
+  const upload = await adminFetch('/admin/media/upload?kind=thumbnail', {
+    method: 'POST', headers: { 'content-type': 'image/jpeg' }, body: imageBytes,
+  });
+  assert.equal(upload.status, 201);
+  const media = await upload.json();
+  assert.equal(media.ok, true);
+  assert.match(media.url, /^\/media\/[a-f0-9]{32}$/);
+  const mediaResponse = await fetch(`${baseUrl}${media.url}`);
+  assert.equal(mediaResponse.status, 200);
+  assert.deepEqual(Buffer.from(await mediaResponse.arrayBuffer()), imageBytes);
+
+  const update = await adminFetch('/admin/edit', {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: form({ id: 'own-sentinel', title: 'चुनी हुई खबर संपादित', desc: 'चुनी हुई खबर का मूल पाठ अपडेट हुआ।', category: 'amethi', state: 'उत्तर प्रदेश', image: media.url }),
+  });
+  assert.equal(update.status, 302);
+  assert.equal(update.headers.get('location'), '/admin?ok=1');
+  let items = readOwnNews();
+  assert.equal(items.length, 2);
+  const edited = items.find((x) => x.id === 'own-sentinel');
+  assert.equal(edited.title, 'चुनी हुई खबर संपादित');
+  assert.equal(edited.image, media.url);
+  assert.deepEqual(edited.translations, {});
+  assert.equal(edited.byline, 'News Uddan Team');
+  assert.ok(items.some((x) => x.title === 'नई सुरक्षित खबर'));
+
+  const removedReference = await adminFetch('/admin/edit', {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: form({ id: 'own-sentinel', title: edited.title, desc: edited.desc, category: 'amethi', state: 'उत्तर प्रदेश', image: '' }),
+  });
+  assert.equal(removedReference.status, 302);
+  items = readOwnNews();
+  assert.equal(items.find((x) => x.id === 'own-sentinel').image, null);
+  assert.equal(items.length, 2);
+  assert.equal((await fetch(`${baseUrl}${media.url}`)).status, 200);
+
+  const deletion = await adminFetch('/admin/delete', {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: form({ id: 'own-sentinel' }),
+  });
+  assert.equal(deletion.headers.get('location'), '/admin?err=delete-disabled');
+  assert.equal(readOwnNews().length, 2);
+});
+
+test('Legacy scheduled publisher is disabled even if persisted settings say autoNews=1', async () => {
+  const status = await adminFetch('/admin/auto');
+  assert.equal(status.status, 200);
+  const body = await status.json();
+  assert.equal(body.auto, false);
+  const before = readOwnNews().length;
+  const fill = await adminFetch('/admin/autofill');
+  assert.match(fill.headers.get('location'), /ok=auto0/);
+  assert.equal(readOwnNews().length, before);
+});

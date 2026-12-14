@@ -1,0 +1,114 @@
+# News Uddan Admin Workflow v2 — सुरक्षित setup guide
+
+## पहले यह जान लें
+
+यह **अलग working copy** है। इसे live News Uddan site पर deploy नहीं किया गया है और इस build के लिए live data/settings में कोई बदलाव नहीं किया गया। ZIP में runtime news JSON, private backups, media, `.env`, bot token, API key या password शामिल नहीं होना चाहिए। इसे production पर चलाने से पहले अपनी अलग समीक्षा और backup करें।
+
+## क्या बदला है
+
+- Admin form छोटा किया: headline, एक category, state, पूरी खबर और optional thumbnail.
+- पुरानी खबरों के लिए search, selected story का Edit link और उसी story की thumbnail replace/remove.
+- Delete route बंद है। नई खबरें existing `own-news.json` list में append/prepend होती हैं; edit उसी ID पर होता है। Restore/cloud restore ID से merge करता है और existing story को backup वाली पुरानी copy से overwrite नहीं करता।
+- Byline नया हो तो fixed/default **News Uddan Team** है; हर पोस्ट पर byline नहीं पूछा जाता।
+- Source text `title`/`desc` में सुरक्षित रहता है। Hindi source पर translation नहीं बनती; non-Hindi source के लिए केवल Hindi reader translation माँगी जाती है। पुराने English/Awadhi reader translations Admin से content edit करने पर stale हों तो carry-forward नहीं होते।
+- Private atomic snapshots/recovery `DATA_DIR/.private-backups` में रखे जाते हैं, owner-only mode के साथ। Unreadable primary news/settings/analytics file और बिना valid recovery snapshot की स्थिति में overwrite/backup block होता है; Admin readiness यह दिखाती है। Settings save blocked हो तो पुरानी in-memory values restore होकर Admin error दिखाता है।
+- Missing ad/contact values के लिए user-requested defaults हैं; saved custom values और जानबूझकर blank overrides कायम रहते हैं.
+
+## Admin और local run
+
+1. Node.js **18+** रखें। कोई npm dependency install आवश्यक नहीं है।
+2. `.env.example` देखें और host/local process Environment में `ADMIN_PASS` जैसा strong password दें। Secret को GitHub या chat में न डालें। `.env` को commit न करें (`.gitignore` में ignored है)।
+3. Local run:
+
+   ```sh
+   ADMIN_PASS='set-a-local-strong-password' node server.js
+   ```
+
+   फिर local browser में `/admin` खोलें। Production host पर HTTPS, मजबूत password और access restrictions रखें।
+4. `DATA_DIR` खाली छोड़ने पर app `./data` इस्तेमाल करता है। Hosting provider की disk persistent है, यह **assume न करें**। Dashboard में वास्तविक mount path/plan verify करें और तभी `DATA_DIR` उस mount के नीचे set करें।
+5. ZIP में `data/`, `settings.json`, `own-news.json`, `.private-backups/` या media files नहीं होने चाहिए। Private backup डाउनलोड हो तो केवल निजी device/verified private storage पर रखें; public GitHub या chat में न भेजें।
+
+## भाषा / auto-translation
+
+`translation-provider.example.js` सिर्फ template है (`ready: false`); यह कोई API call नहीं करता। Translation चलाने के लिए provider चुनकर ऐसा adapter बनाना/जाँचना होगा जिसमें:
+
+```js
+module.exports = {
+  ready: true,
+  async detectLanguage({ text }) { /* provider language code, e.g. 'mr' */ },
+  async translate({ text, sourceLanguage, targetLanguage, context }) { /* translated string */ },
+};
+```
+
+फिर hosting Environment में `AUTO_TRANSLATION_ENABLED=1` और `TRANSLATION_PROVIDER_MODULE` सेट करें। Provider credentials केवल host Environment/secret store में रखें। Adapter ready नहीं हो या Hindi translation न बने तो non-Hindi खबर publish नहीं होती—मूल खबर चुपचाप untranslated नहीं छोड़ी जाती। Hindi source original ही रहता है। Romanized Hindi/मिश्रित भाषा को सही पहचानने के लिए provider का `detectLanguage` जोड़ें; built-in script check अनुमान लगाने के बजाय Latin text को English मान सकता है।
+
+इस Admin form में English reader-translation विकल्प नहीं है। Original language के साथ Hindi ही target है।
+
+## Thumbnail/media upload
+
+Thumbnail file upload default में बंद है। इसे चालू करने से पहले hosting dashboard में **वास्तविक persistent disk plan, mount path, capacity और free space** verify करें। फिर:
+
+```env
+MEDIA_ENABLED=1
+MEDIA_DIR=<verified persistent mount ke andar ka folder>
+MEDIA_PERSISTENT_STORAGE_VERIFIED=1
+MEDIA_MAX_BYTES=<actual capacity se chhota quota, reserve chhodkar>
+MEDIA_MAX_IMAGE_BYTES=10485760
+```
+
+`MEDIA_PERSISTENT_STORAGE_VERIFIED=1` operator की explicit attestation है; app केवल configured path पर `statfs` से capacity मापता है, वह hosting-plan persistence का स्वतंत्र प्रमाण नहीं है। बिना valid verified storage के media upload बंद रहेगा। Thumbnail file JPEG/PNG/WebP और 10 MB तक स्वीकार होती है। Edit में image reference हटाने से file delete नहीं होती।
+
+## Telegram command workflow
+
+Telegram bot/app इस workspace से connected या live-configured नहीं है। Bot token/allowlisted ID/secret को chat में न भेजें। केवल hosting Environment/secret store में values रखें:
+
+```env
+TELEGRAM_ENABLED=1
+TELEGRAM_BOT_TOKEN=<bot-token-from-BotFather>
+TELEGRAM_WEBHOOK_SECRET=<32-plus-character-random-secret>
+TELEGRAM_ALLOWED_CHAT_ID=<private-account-numeric-id>
+```
+
+Webhook URL `<your-HTTPS-site>/telegram/webhook` होगा। Telegram provider में उसी secret को webhook secret header के रूप में configure करें। Gateway webhook secret की constant-time तुलना करता है; private chat, `from.id == chat.id` और allowlisted numeric account अनिवार्य हैं। Group/channel/दूसरे account को ignore किया जाता है।
+
+1. Bot को private chat में `/draft` भेजें।
+2. Header दें: `शीर्षक:`, `राज्य:`, `श्रेणी:` और `अनुमति: हाँ`; `---` के बाद पूरा original script लिखें। Photo/thumbnail अलग message या script के साथ भेज सकते हैं।
+3. Bot draft लेने/thumbnail जोड़ने की पुष्टि करेगा। इन messages से कोई post public नहीं होती।
+4. Public news के लिए **अलग से `/publish`** भेजना आवश्यक है। Silent caption video के लिए `/video` अलग command है और अलग से gated है।
+
+Drafts `DATA_DIR/telegram-drafts.json` में private mode-0600 storage तथा private recovery snapshots में रखे जाते हैं; वे public GitHub payload में शामिल नहीं हैं। Publish idempotency stable draft ID से सुरक्षित है। Photo download केवल `/publish`/`/video` handler पर, Telegram API से bounded 10 MB तक होती है; persistent media off हो तो photo वाला publication fail-closed रहेगा।
+
+`TELEGRAM_ENABLED=0` default है। Bot token, webhook, allowlist और site reachability यहाँ verify नहीं किए गए हैं।
+
+## विज्ञापन और contact defaults
+
+Missing settings के लिए defaults:
+
+- AdSense publisher: `ca-pub-6420078192014556`
+- Adsterra 728×90: key `ae82a1257fa19f260bb8263cc478dd95`, script URL `https://bauval.org/22/ae82a1257fa19f260bb8263cc478dd95`
+- Adsterra 320×50: key `6113e08ddc31971da8db8ff4456347ae`, script URL `https://bauval.org/22/6113e08ddc31971da8db8ff4456347ae`
+- Telegram contact username `UddanAad`, number `919628735293`
+
+Saved custom values win; intentional blank values stay blank. Ad slots इसी separate build में जोड़े गए हैं। Script-type banner code sandboxed iframe में चलता है; यह QA में fetch/execute नहीं किया गया। Ad network approval, serving, revenue या policy compliance verify नहीं हुई है।
+
+## Private GitHub backup
+
+Default में OFF। Private backup केवल तभी attempt होगा जब `ENABLE_GITHUB_BACKUP=1`, `GITHUB_BACKUP_PRIVATE=1`, `PRIVATE_GITHUB_TOKEN` host Environment में, valid repo/path, और GitHub API response में `private: true` हो। हर cloud read/write से पहले repo privacy जाँची जाती है; केवल उसी repository की concurrent check साझा होती है, repo बदलने पर नया API check चलता है। Public repository—विशेषकर public `data/own-news.json`—पर read/write block है। Legacy Admin token field हटा दिया गया है; token Admin form या data export में नहीं जाता। Local private snapshots को cloud payload में शामिल नहीं किया जाता।
+
+## Scheduled publishing / video
+
+- पुराने template-based scheduled auto-news के लिए अलग `AUTO_NEWS_ENABLED=1` gate है; default OFF है। Persisted `autoNews=1` अकेले scheduler चालू नहीं करता।
+- `AUTO_PUBLISH_ENABLED=0`, `AUTO_VIDEO_ENABLED=0` और `ON_DEMAND_VIDEO_ENABLED=0` default हैं।
+- चुना हुआ initial video mode **silent/caption-only** है; किसी user voice का उपयोग/clone नहीं होता। On-demand MP4 15 सेकंड का still-thumbnail + captions builder है।
+- Generation से पहले app persistent-storage attestation, measured capacity/reserve, daily cap, configured Devanagari font file, FFmpeg और ffprobe availability जाँचता है। `MEDIA_DAILY_VIDEO_LIMIT` अधिकतम 3 पर clamp है; 1, 2 या 3 सेट किया जा सकता है।
+- Quota/reserve pressure पर eligible cleanup केवल verified media mount की पुरानी video assets पर है; news JSON/records और thumbnails delete नहीं होते। पुराने video article पर link unavailable हो सकता है। Prerequisites अभी verify नहीं हैं; video default OFF रखें।
+
+## Test और verification
+
+```sh
+npm test
+```
+
+Tests temporary folders और isolated offline child servers इस्तेमाल करते हैं। Server integration suite में external RSS refresh/scheduled jobs बंद रहते हैं। Test page HTML में ad code string inspect हो सकता है, लेकिन ad scripts fetch या execute नहीं होते।
+
+ZIP बनाने से पहले QA report देखें। कोई live deployment/data change authorize नहीं है।

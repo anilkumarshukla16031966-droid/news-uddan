@@ -1,7 +1,7 @@
 {
-  "name": "news-uddan",
-  "version": "1.0.0",
-  "description": "News Uddan — खबरों की उड़ान. Automatic Hindi news website (zero dependencies).",
+  "name": "news-uddan-admin-workflow-v2",
+  "version": "2.0.0",
+  "description": "News Uddan — separate, non-deployed Admin workflow build with private data safeguards (zero dependencies).",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",

@@ -8,7 +8,9 @@ const { Transform } = require('stream');
 const { pipeline } = require('stream/promises');
 
 const ROOT = process.env.MEDIA_DIR ? path.resolve(process.env.MEDIA_DIR) : '';
-const ENABLED = process.env.MEDIA_ENABLED === '1' && !!ROOT;
+// This explicit operator attestation is required because the app cannot infer whether a path is on persistent storage.
+const PERSISTENT_STORAGE_VERIFIED = process.env.MEDIA_PERSISTENT_STORAGE_VERIFIED === '1';
+const ENABLED = process.env.MEDIA_ENABLED === '1' && !!ROOT && PERSISTENT_STORAGE_VERIFIED;
 function positiveInteger(value, fallback) {
   const n = Number(value);
   return Number.isSafeInteger(n) && n > 0 ? n : fallback;
@@ -39,7 +41,9 @@ function istDay(ts = Date.now()) {
   return `${p.year}-${p.month}-${p.day}`;
 }
 function ensureEnabled() {
-  if (!ENABLED) throw new MediaError(503, 'Video storage is disabled. Configure MEDIA_ENABLED, MEDIA_DIR and MEDIA_MAX_BYTES first.');
+  if (!process.env.MEDIA_DIR || !ROOT) throw new MediaError(503, 'MEDIA_DIR is not set.');
+  if (process.env.MEDIA_ENABLED !== '1') throw new MediaError(503, 'MEDIA_ENABLED is not 1.');
+  if (!PERSISTENT_STORAGE_VERIFIED) throw new MediaError(503, 'Persistent mount, path and capacity must be verified first (MEDIA_PERSISTENT_STORAGE_VERIFIED=1).');
   if (!MAX_TOTAL_BYTES) throw new MediaError(503, 'Set MEDIA_MAX_BYTES to a safe value before enabling uploads.');
 }
 async function ensureDir() {
@@ -108,6 +112,7 @@ async function pruneOne(items, referencedIds) {
 }
 async function makeRoom(items, incomingBytes, referencedIds, pendingOnDisk = false) {
   const disk = await diskStats();
+  if (!disk.totalBytes) throw new MediaError(503, 'Persistent disk capacity could not be verified; no old video was removed.');
   const reserve = reserveBytes(disk.totalBytes);
   let currentUsed = await usage(items);
   let neededFree = Math.max(0, reserve + (pendingOnDisk ? 0 : incomingBytes) - disk.freeBytes);
@@ -282,17 +287,26 @@ async function storedFile(id, expectedKind) {
 }
 
 async function status() {
-  const disk = await diskStats();
   let items = [];
-  if (ENABLED) { try { items = await readManifest(); } catch {} }
-  const usedBytes = ENABLED ? await usage(items) : 0;
-  const dailyVideos = items.filter((x) => x.kind === 'video' && istDay(x.createdAt) === istDay()).length;
+  let disk = { totalBytes: 0, freeBytes: 0 };
   let reason = '';
-  if (!process.env.MEDIA_DIR) reason = 'MEDIA_DIR is not set';
+  if (!process.env.MEDIA_DIR || !ROOT) reason = 'MEDIA_DIR is not set';
   else if (process.env.MEDIA_ENABLED !== '1') reason = 'MEDIA_ENABLED is not 1';
+  else if (!PERSISTENT_STORAGE_VERIFIED) reason = 'Persistent storage path/capacity has not been explicitly verified';
   else if (!MAX_TOTAL_BYTES) reason = 'MEDIA_MAX_BYTES is not set';
+  else {
+    try {
+      await ensureDir();
+      disk = await diskStats();
+      if (disk.totalBytes) items = await readManifest();
+      else reason = 'Disk capacity could not be measured at MEDIA_DIR';
+    } catch (error) { reason = String(error && error.message || 'Storage is unavailable').slice(0, 160); }
+  }
+  const enabled = ENABLED && MAX_TOTAL_BYTES > 0 && disk.totalBytes > 0;
+  const usedBytes = enabled ? await usage(items) : 0;
+  const dailyVideos = items.filter((x) => x.kind === 'video' && istDay(x.createdAt) === istDay()).length;
   return {
-    enabled: ENABLED && MAX_TOTAL_BYTES > 0, reason, mountPath: ROOT || null,
+    enabled, persistentStorageVerified: PERSISTENT_STORAGE_VERIFIED, reason, mountPath: ROOT || null,
     usedBytes, maxBytes: MAX_TOTAL_BYTES, freeBytes: disk.freeBytes, diskBytes: disk.totalBytes,
     videoCount: items.filter((x) => x.available && x.kind === 'video').length,
     thumbnailCount: items.filter((x) => x.available && x.kind === 'thumbnail').length,

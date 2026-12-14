@@ -1,4 +1,6 @@
-# Auto-video scaffold QA report
+# Auto-video scaffold QA report — historical snapshot
+
+> This report predates the current combined suite. See `QA-REPORT-ADMIN-V2.md` for the latest verification status. It does not authorize deployment or enable video.
 
 ## Passed in isolated workspace
 - `node --check` passed for `server.js`, `media-store.js`, `auto-video.js`, and `voice-provider.example.js`.

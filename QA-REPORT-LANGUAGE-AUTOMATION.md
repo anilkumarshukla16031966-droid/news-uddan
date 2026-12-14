@@ -1,4 +1,6 @@
-# Language / publishing build QA
+# Language / publishing build QA — historical snapshot
+
+> This report predates the current combined suite. See `QA-REPORT-ADMIN-V2.md` for the latest verification status. Translation remains disabled until a real provider is configured.
 
 ## Passed locally
 - `node --check` passed for `server.js`, `media-store.js`, `auto-video.js`, `voice-provider.example.js`, `language-automation.js`, and `translation-provider.example.js`.

@@ -48,15 +48,45 @@ function resolveOriginalLanguage({ state = '', district = '', locality = '', sou
   const mappedLanguage = st ? STATE_SOURCE_LANGUAGE[st] : 'hi';
   const language = isUpLocal ? 'hi' : (languageCode(sourceLanguage) || mappedLanguage || '');
   if (!language) throw new Error('SOURCE_LANGUAGE_REQUIRED');
-  if (language === 'en') throw new Error('ENGLISH_IS_READER_TRANSLATION_ONLY');
   return language;
 }
 function requiredTranslationTargets(originalLanguage, awadhiRequested = false) {
   const source = languageCode(originalLanguage);
-  if (!source || source === 'en') throw new Error('INVALID_ORIGINAL_LANGUAGE');
-  const targets = source === 'hi' ? ['en'] : ['hi', 'en'];
+  if (!source) throw new Error('INVALID_ORIGINAL_LANGUAGE');
+  // User-selected policy for this build: preserve the source and add Hindi only.
+  const targets = source === 'hi' ? [] : ['hi'];
   if (awadhiRequested === true && source !== 'aw') targets.push('aw');
   return [...new Set(targets)];
+}
+
+function detectScriptLanguage(text) {
+  const s = String(text || '');
+  const counts = [
+    ['bn', /[\u0980-\u09FF]/g], ['pa', /[\u0A00-\u0A7F]/g],
+    ['gu', /[\u0A80-\u0AFF]/g], ['or', /[\u0B00-\u0B7F]/g],
+    ['ta', /[\u0B80-\u0BFF]/g], ['te', /[\u0C00-\u0C7F]/g],
+    ['kn', /[\u0C80-\u0CFF]/g], ['ml', /[\u0D00-\u0D7F]/g],
+    ['hi', /[\u0900-\u097F]/g], ['ar', /[\u0600-\u06FF]/g],
+  ].map(([code, re]) => [code, (s.match(re) || []).length]).sort((a,b) => b[1]-a[1]);
+  if (counts[0] && counts[0][1] > 0) return counts[0][0];
+  if (/[A-Za-z]/.test(s)) return 'en'; // Romanized Hindi needs a configured language detector.
+  return '';
+}
+
+async function detectOriginalLanguage(text, { detect } = {}) {
+  const content = String(text || '').trim().slice(0, 12000);
+  if (!content) throw new Error('SOURCE_TEXT_REQUIRED');
+  if (typeof detect === 'function') {
+    try {
+      const detected = languageCode(await detect({ text: content }));
+      if (detected) return detected;
+    } catch (e) {
+      // A provider detection failure falls back only to script heuristics; do not guess a language from state.
+    }
+  }
+  const fallback = detectScriptLanguage(content);
+  if (!fallback) throw new Error('LANGUAGE_DETECTION_REQUIRED');
+  return fallback;
 }
 function categoriesOf(article = {}) {
   const raw = Array.isArray(article.categories) ? article.categories : [article.category];
@@ -87,7 +117,7 @@ function languageEntries(article = {}) {
   }
   return entries;
 }
-function loadTranslator(env = process.env) {
+function loadTranslationAdapter(env = process.env) {
   if (String(env.AUTO_TRANSLATION_ENABLED || '0') !== '1') return null;
   const moduleName = String(env.TRANSLATION_PROVIDER_MODULE || '').trim();
   if (!moduleName) throw new Error('TRANSLATION_PROVIDER_NOT_CONFIGURED');
@@ -95,7 +125,11 @@ function loadTranslator(env = process.env) {
   const modulePath = path.isAbsolute(moduleName) ? moduleName : path.resolve(__dirname, moduleName);
   const adapter = require(modulePath);
   if (!adapter || adapter.ready !== true || typeof adapter.translate !== 'function') throw new Error('TRANSLATION_PROVIDER_NOT_READY');
-  return adapter.translate;
+  return adapter;
+}
+function loadTranslator(env = process.env) {
+  const adapter = loadTranslationAdapter(env);
+  return adapter ? adapter.translate.bind(adapter) : null;
 }
 async function ensureTranslations(article, { translate, requireAll = false, awadhiRequested = false } = {}) {
   const source = languageCode(article.originalLanguage) || 'hi';
@@ -121,6 +155,6 @@ async function ensureTranslations(article, { translate, requireAll = false, awad
 
 module.exports = {
   STATE_SOURCE_LANGUAGE, LANGUAGE_META, ALLOWED_CATEGORIES, cleanSlug, languageCode,
-  resolveOriginalLanguage, requiredTranslationTargets, categoriesOf,
-  sanitizeTranslations, languageEntries, loadTranslator, ensureTranslations,
+  resolveOriginalLanguage, requiredTranslationTargets, detectScriptLanguage, detectOriginalLanguage, categoriesOf,
+  sanitizeTranslations, languageEntries, loadTranslationAdapter, loadTranslator, ensureTranslations,
 };

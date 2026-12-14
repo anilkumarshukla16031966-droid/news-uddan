@@ -1,4 +1,6 @@
-# News Uddan — Amethi / State / Krishi / Video update
+# News Uddan — Amethi / State / Krishi / Video update (legacy notes)
+
+> Historical notes retained for feature context. For this separate, non-deployed build use `README-ADMIN-WORKFLOW-HI.md` and `DEPLOY.md`; those files supersede setup/deployment guidance below. No deployment is authorized by this ZIP.
 
 यह **patch ZIP** है, पूरी website/data backup नहीं। `server.js` और नया `media-store.js` दोनों एक ही folder में होने चाहिए—जहाँ मौजूदा `server.js` रखा है।
 

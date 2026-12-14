@@ -1,4 +1,6 @@
-# News Uddan — Auto Video (safe, disabled-by-default patch)
+# News Uddan — Auto Video (safe, disabled-by-default patch; legacy notes)
+
+> Historical feature notes retained for context. For this separate, non-deployed build use `README-ADMIN-WORKFLOW-HI.md` and `DEPLOY.md`; those files supersede setup/deployment guidance below. No deployment is authorized by this ZIP.
 
 ## Pehle zaroori baat
 

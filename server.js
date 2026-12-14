@@ -20,21 +20,32 @@ const path = require('path');
 const crypto = require('crypto');
 const mediaStore = require('./media-store');
 const autoVideo = require('./auto-video');
+const onDemandVideo = require('./on-demand-video');
+const adminEnhancements = require('./admin-enhancements');
+const telegramModule = require('./telegram-command-gateway');
+const privateData = require('./private-data-store');
+const privateGitHubBackup = require('./private-github-backup');
 const languageAutomation = require('./language-automation');
+const { Readable } = require('stream');
 
 const PORT = process.env.PORT || 3000;
 const REFRESH_MS = 3 * 60 * 1000;
 const MAX_ARTICLES = 600;
-const DATA_DIR = path.join(__dirname, 'data');
+const APP_DATA_DIR = path.join(__dirname, 'data');
+const DATA_DIR = path.resolve(process.env.DATA_DIR || APP_DATA_DIR);
+const PRIVATE_BACKUP_DIR = path.resolve(process.env.PRIVATE_BACKUP_DIR || path.join(DATA_DIR, '.private-backups'));
 const DATA_FILE = path.join(DATA_DIR, 'articles.json');
 const OWN_FILE = path.join(DATA_DIR, 'own-news.json');
 const ANALYTICS_FILE = path.join(DATA_DIR, 'analytics.json');
 const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
+const TELEGRAM_DRAFTS_FILE = path.join(DATA_DIR, 'telegram-drafts.json');
 
 // Admin password — Render me env var ADMIN_PASS se badal sakte hain
 const ADMIN_PASS = String(process.env.ADMIN_PASS || '').trim();
 const AUTO_PUBLISH_ENABLED = String(process.env.AUTO_PUBLISH_ENABLED || '0') === '1';
+const AUTO_NEWS_ENABLED = String(process.env.AUTO_NEWS_ENABLED || '0') === '1';
 const AUTO_TRANSLATION_ENABLED = String(process.env.AUTO_TRANSLATION_ENABLED || '0') === '1';
+const TELEGRAM_ENABLED = String(process.env.TELEGRAM_ENABLED || '0') === '1';
 const NEWS_INGEST_TOKEN = String(process.env.NEWS_INGEST_TOKEN || '');
 const SITE_URL = (process.env.SITE_URL || 'https://news-uddan.onrender.com').replace(/\/$/, '');
 const SITE_NAME = 'News Uddan';
@@ -1993,7 +2004,7 @@ function dailyDeskArticle() {
 
 function seedDailyDesk() {
   // roz 8 badi khabren — jo slot ka waqt aa gaya ho, wo apne aap publish
-  if (settings.autoNews === '0') return 0;
+  if (!AUTO_NEWS_ENABLED || settings.autoNews === '0') return 0;
   const { ymd, list } = autoPlan(new Date());
   let added = 0;
   for (const x of list) {
@@ -2045,28 +2056,38 @@ function backfillAuto(days) {
 // ---------------------------------------------------------------------------
 let articles = [];      // RSS feed articles
 let ownNews = [];       // aapki khud ki khabren
+let ownNewsSafeToWrite = true; // false if the primary file is unreadable and no valid private snapshot exists
+let settingsSafeToWrite = true;
+let analyticsSafeToWrite = true;
 let lastUpdated = 0;
 let feedStats = [];
+const DEFAULT_ADSENSE_CLIENT = 'ca-pub-6420078192014556';
+const DEFAULT_ADSENSE_HEAD = `<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${DEFAULT_ADSENSE_CLIENT}" crossorigin="anonymous"></script>`;
+const ADSTERAA_TOP_KEY = 'ae82a1257fa19f260bb8263cc478dd95';
+const ADSTERAA_MOBILE_KEY = '6113e08ddc31971da8db8ff4456347ae';
+const DEFAULT_AD_TOP = `<script>atOptions = {'key':'${ADSTERAA_TOP_KEY}','format':'iframe','height':90,'width':728,'params':{}};</script><script data-cfasync="false" src="https://bauval.org/22/${ADSTERAA_TOP_KEY}"></script>`;
+const DEFAULT_AD_MOBILE = `<script>atOptions = {'key':'${ADSTERAA_MOBILE_KEY}','format':'iframe','height':50,'width':320,'params':{}};</script><script data-cfasync="false" src="https://bauval.org/22/${ADSTERAA_MOBILE_KEY}"></script>`;
+
 let settings = {
-  adsenseHead: '', adTop: '', adInArticle: '', adSidebar: '',
+  adsenseHead: DEFAULT_ADSENSE_HEAD, adTop: DEFAULT_AD_TOP, adInArticle: '', adSidebar: '',
   siteName: SITE_NAME, pinnedId: '',
-  adTop2: '', adBottom: '',        // naye ad slots
-  adMiddle: '',                    // mobile banner (320x50)
-  houseAd: '',                     // apna vigyapan / sponsor text
-  adsTxt: '',                      // ads.txt ka content
-  hideExternal: '1',               // '1' = doosri website ke link chhupao
-  adsenseClient: '',               // ca-pub-XXXX (khali ho to meta nahi lagta)
-  tgUser: '',                      // Telegram username (bina @)
-  tgPhone: '',                     // ya Telegram number (91XXXXXXXXXX)
+  adTop2: '', adBottom: DEFAULT_AD_MOBILE,
+  adMiddle: DEFAULT_AD_MOBILE,
+  houseAd: '',
+  adsTxt: '',
+  hideExternal: '1',
+  adsenseClient: DEFAULT_ADSENSE_CLIENT,
+  tgUser: 'UddanAad',
+  tgPhone: '919628735293',
   tgChannel: '',                   // Telegram channel link (optional)
-  ghToken: '',                     // GitHub token (fine-grained, sirf is repo ke liye)
-  ghRepo: '',                      // jaise: anilkumarshukla16031966-droid/news-uddan
-  ghPath: 'data/own-news.json',    // repo me kahan save ho
+  ghToken: '',                     // legacy field ignored; credentials are Environment-only
+  ghRepo: '',                      // optional private archive repo; public repositories are blocked
+  ghPath: 'data/own-news.json',    // path in a verified-private repository only
   autoBackup: '1',                 // '1' = automatic backup chalu
   lastBackup: 0,
   lastBackupOk: '',
   lastBackupErr: '',
-  autoNews: '1',                  // '1' = roz 8 badi khabren apne aap
+  autoNews: '0',                  // automatic template publishing is explicitly disabled by default
   lastAutoDay: '',                // kis din ki autopilot chali
 };
 
@@ -2077,10 +2098,37 @@ function loadJson(file, fallback) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
 }
 function saveJson(file, obj) {
-  try { ensureDir(); fs.writeFileSync(file, JSON.stringify(obj)); } catch (e) { console.error('[save]', e.message); }
+  if (file === OWN_FILE && !ownNewsSafeToWrite) return false;
+  if (file === SETTINGS_FILE && !settingsSafeToWrite) return false;
+  if (file === ANALYTICS_FILE && !analyticsSafeToWrite) return false;
+  try {
+    ensureDir();
+    if ([OWN_FILE, SETTINGS_FILE, ANALYTICS_FILE].includes(file)) {
+      privateData.atomicWriteJson(file, obj, { backupDir: PRIVATE_BACKUP_DIR, label: path.basename(file, '.json'), keep: 16 });
+    } else {
+      const temp = `${file}.${process.pid}.${crypto.randomBytes(5).toString('hex')}.tmp`;
+      fs.writeFileSync(temp, JSON.stringify(obj), { mode: 0o600, flag: 'wx' });
+      fs.renameSync(temp, file);
+    }
+    return true;
+  } catch (e) { console.error('[save]', e.message); return false; }
 }
-
+function migrateBundledDataToPersistentDir() {
+  if (path.resolve(APP_DATA_DIR) === path.resolve(DATA_DIR)) return;
+  try { fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 }); } catch {}
+  for (const name of ['articles.json','own-news.json','settings.json','analytics.json']) {
+    const source = path.join(APP_DATA_DIR, name);
+    const target = path.join(DATA_DIR, name);
+    if (fs.existsSync(target) || !fs.existsSync(source)) continue;
+    try {
+      fs.copyFileSync(source, target, fs.constants.COPYFILE_EXCL);
+      try { fs.chmodSync(target, 0o600); } catch {}
+      console.log(`[store] one-time additive migration copied ${name} into DATA_DIR; existing target was not overwritten`);
+    } catch (e) { console.warn(`[store] migration skipped for ${name}: ${e.message}`); }
+  }
+}
 function loadFromDisk() {
+  migrateBundledDataToPersistentDir();
   const raw = loadJson(DATA_FILE, null);
   if (raw && Array.isArray(raw.articles)) {
     articles = raw.articles.filter((a) => !isBlocked(a.source, a.title));
@@ -2088,13 +2136,27 @@ function loadFromDisk() {
     feedStats = raw.feedStats || [];
     console.log(`[store] ${articles.length} RSS articles loaded`);
   }
-  const own = loadJson(OWN_FILE, null);
+  const own = privateData.loadJsonRecover(OWN_FILE, null, {
+    backupDir: PRIVATE_BACKUP_DIR, label: 'own-news', validate: (x) => !!x && Array.isArray(x.items),
+  });
   if (own && Array.isArray(own.items)) {
     ownNews = own.items;
+    ownNewsSafeToWrite = true;
     console.log(`[store] ${ownNews.length} apni khabren loaded`);
+  } else if (fs.existsSync(OWN_FILE)) {
+    ownNewsSafeToWrite = false;
+    console.error('[store] own-news file exists but could not be validated/recovered; writes are blocked to avoid overwriting news');
   }
-  const st = loadJson(SETTINGS_FILE, null);
-  if (st) settings = { ...settings, ...st };
+  const st = privateData.loadJsonRecover(SETTINGS_FILE, null, {
+    backupDir: PRIVATE_BACKUP_DIR, label: 'settings', validate: (x) => !!x && typeof x === 'object' && !Array.isArray(x),
+  });
+  if (st) {
+    settings = privateData.mergeSettingsDefaults(settings, st, ['adsenseHead','adsenseClient','adTop','adBottom','adMiddle','tgUser','tgPhone']);
+    settingsSafeToWrite = true;
+  } else if (fs.existsSync(SETTINGS_FILE)) {
+    settingsSafeToWrite = false;
+    console.error('[store] settings file exists but could not be validated/recovered; settings writes are blocked');
+  }
 }
 
 let saveTimer = null;
@@ -2111,8 +2173,29 @@ function queueCloudSave() {
   if (cloudTimer.t) clearTimeout(cloudTimer.t);
   cloudTimer.t = setTimeout(() => { cloudTimer.t = null; cloudSave(); }, 20000);   // 20 sec baad
 }
-function saveOwn() { saveJson(OWN_FILE, { items: ownNews }); queueCloudSave(); }
-function saveSettings(noCloud) { saveJson(SETTINGS_FILE, settings); if (!noCloud) queueCloudSaveSoon(); }
+function saveOwn() {
+  if (!ownNewsSafeToWrite || !Array.isArray(ownNews)) {
+    console.error('[store] own-news write blocked because existing data could not be validated/recovered');
+    return false;
+  }
+  if (ownNews.length === 0 && process.env.ALLOW_EMPTY_NEWS_RESET !== '1') {
+    const previous = loadJson(OWN_FILE, null);
+    if (previous && Array.isArray(previous.items) && previous.items.length) {
+      ownNews = previous.items;
+      console.error('[store] refused empty own-news overwrite; restored previous non-empty list');
+      return false;
+    }
+  }
+  if (!saveJson(OWN_FILE, { items: ownNews })) return false;
+  queueCloudSave();
+  return true;
+}
+function saveSettings(noCloud) {
+  const ok = saveJson(SETTINGS_FILE, settings);
+  if (!ok) return false;
+  if (!noCloud) queueCloudSaveSoon();
+  return true;
+}
 function queueCloudSaveSoon() {
   if (!ghReady()) return;
   if (cloudTimer.t) clearTimeout(cloudTimer.t);
@@ -2348,12 +2431,14 @@ function houseAdHtml() {
 function wrapAdCode(code) {
   const raw = String(code || '').trim();
   if (!raw) return '';
-  if (/atOptions/i.test(raw)) {
-    // atOptions conflict fix — ad ko alag scope me chalao
+  if (/atOptions|<script\b/i.test(raw)) {
+    // Run arbitrary ad script code inside an isolated, sandboxed iframe scope.
     const doc = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
       + '<style>html,body{margin:0;padding:0;overflow:hidden;background:transparent}</style></head><body>'
       + raw + '</body></html>';
-    return `<iframe srcdoc="${esc(doc)}" style="width:100%;max-width:100%;border:0;height:auto;min-height:100px;display:block" scrolling="no" loading="lazy" title="ad"></iframe>`;
+    const height = Math.min(600, Math.max(40, Number((raw.match(/[\"']height[\"']\s*:\s*(\d+)/i) || [])[1] || 100)));
+    const width = Math.min(1200, Math.max(100, Number((raw.match(/[\"']width[\"']\s*:\s*(\d+)/i) || [])[1] || 728)));
+    return `<iframe srcdoc="${esc(doc)}" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox" referrerpolicy="strict-origin-when-cross-origin" style="width:min(100%,${width}px);height:${height}px;max-width:100%;border:0;display:block;margin:0 auto" scrolling="no" loading="lazy" title="विज्ञापन"></iframe>`;
   }
   return raw;
 }
@@ -2502,9 +2587,18 @@ let analytics = {
   days: {},          // "2026-12-12": { views, visitors: {hash:1}, paths:{}, refs:{} }
   since: Date.now(),
 };
+// Migrate only missing files first so analytics can be loaded from a configured DATA_DIR.
+migrateBundledDataToPersistentDir();
 (function initAnalytics() {
-  const a = loadJson(ANALYTICS_FILE, null);
+  const a = privateData.loadJsonRecover(ANALYTICS_FILE, null, {
+    backupDir: PRIVATE_BACKUP_DIR, label: 'analytics',
+    validate: (x) => !!x && typeof x === 'object' && !Array.isArray(x) && x.days && typeof x.days === 'object' && !Array.isArray(x.days),
+  });
   if (a && a.days) analytics = a;
+  else if (fs.existsSync(ANALYTICS_FILE)) {
+    analyticsSafeToWrite = false;
+    console.error('[store] analytics file exists but could not be validated/recovered; writes are blocked');
+  }
 })();
 
 const visitorSeen = new Set();
@@ -2591,7 +2685,8 @@ function isAdmin(req) {
   return c.includes('uddan_admin=' + ADMIN_TOKEN);
 }
 function setAdminCookie(res) {
-  res.setHeader('Set-Cookie', `uddan_admin=${ADMIN_TOKEN}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${60 * 60 * 24 * 30}`);
+  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  res.setHeader('Set-Cookie', `uddan_admin=${ADMIN_TOKEN}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${60 * 60 * 24 * 30}${secure}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -2854,6 +2949,7 @@ ${settings.adsenseClient ? `<meta name="google-adsense-account" content="${esc(s
   <a href="/" class="back">← होम</a>
 </div></header>
 <main><div class="wrap">
+  ${moneySlot('top')}
   <article class="card">
     ${a.image ? `<div class="hero"><img src="${esc(publicImageUrl(a.image))}" alt="${esc(a.title)}" onerror="this.parentNode.style.display='none'"></div>` : ''}
     <div class="body">
@@ -3016,23 +3112,22 @@ ${err ? `<div class="e">${esc(err)}</div>` : ''}
 </form></body></html>`;
 }
 
-function adminPage() {
+function adminPage(editId = '') {
   const own = ownNews.slice().sort((a, b) => b.ts - a.ts);
+  const editing = editId ? ownNews.find((a) => String(a.id) === String(editId)) || null : null;
   const trendMap = new Map(trendingList(200).map((a, i) => [a.id, { rank: i + 1, score: a.trendScore }]));
-  const rows = own.map((a) => { const t = trendMap.get(a.id); return `
-    <tr>
+  const rows = own.map((a) => { const t = trendMap.get(a.id); const searchable = [a.title,a.desc,categoryLabels(a),a.state,a.district,a.locality].filter(Boolean).join(' '); return `
+    <tr data-search="${esc(searchable)}">
       <td>${a.image ? `<img src="${esc(publicImageUrl(a.image))}" style="width:52px;height:38px;object-fit:cover;border-radius:6px">` : '<span style="color:#6b7280">—</span>'}</td>
       <td><b>${esc(a.title)}</b><div style="color:#6b7280;font-size:12px">${new Date(a.ts).toLocaleString('hi-IN')}</div></td>
       <td>${esc(categoryLabels(a) || CATEGORIES[a.category]?.label || a.category)}</td>
       <td>${t ? `<span class="mini" style="background:#fff1f0;color:#d92027;border-color:#ffd7d2">🔥 ${t.rank}</span> <span style="color:#6b7280;font-size:11px">${t.score}</span>` : '<span style="color:#9aa3b2;font-size:12px">—</span>'}</td>
       <td style="white-space:nowrap">
-        <a class="mini" href="/news/${encodeURIComponent(a.id)}" target="_blank">देखें</a>
+        <a class="mini" href="/admin?edit=${encodeURIComponent(a.id)}#storyForm">✏️ Edit</a>
+        <a class="mini" href="/news/${encodeURIComponent(a.id)}" target="_blank" rel="noopener">देखें</a>
         <form method="POST" action="/admin/pin" style="display:inline">
           <input type="hidden" name="id" value="${esc(a.id)}">
           <button class="mini" title="Home par sabse upar dikhao">${settings.pinnedId === a.id ? '📌 पिन है' : '📌 पिन'}</button>
-        </form>
-        <form method="POST" action="/admin/delete" style="display:inline" onsubmit="return confirm('हटाना है?')">
-          <input type="hidden" name="id" value="${esc(a.id)}"><button class="mini del">हटाएं</button>
         </form>
       </td>
     </tr>`; }).join('');
@@ -3134,8 +3229,8 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
   <div class="card" style="background:#f5f9ff;border-color:#cfe0ff">
     <h2><span class="b"></span>🤖 रोज़ 8 बड़ी खबरें (ऑटो-पायलट)</h2>
     <div style="font-size:13.5px;line-height:1.8;color:#33414a;margin-bottom:10px">
-      ${settings.autoNews === '0'
-        ? '⏸️ अभी <b>बंद</b> है — नीचे विज्ञापन सेटिंग में "चालू रखो" करें।'
+      ${!AUTO_NEWS_ENABLED || settings.autoNews === '0'
+        ? '⏸️ ऑटो-पब्लिश बंद है। इसे केवल सुरक्षित, स्पष्ट Environment opt-in के बाद ही चालू किया जा सकता है।'
         : `✅ <b>चालू</b> — रोज़ 8 बड़ी खबरें अपने आप पब्लिश होती हैं (30-40 पैराग्राफ, 100% अपनी लिखावट)।<br>
            आज अब तक: <b>${autoToday().filter((x) => x.published).length} / 8</b> खबरें पब्लिश`}
     </div>
@@ -3154,88 +3249,9 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
     </div>
   </div>
 
-  <div class="card">
-    <h2><span class="b"></span>नई खबर लिखें</h2>
-    <form method="POST" action="/admin/add">
-      <div class="f"><label>हेडलाइन (शीर्षक) *</label>
-        <input name="title" required placeholder="जैसे: लखनऊ में आज से नई बस सेवा शुरू" maxlength="180"></div>
-      <div class="grid">
-        <div class="f"><label>कैटेगरी</label>
-          <select name="category">${Object.entries(CATEGORIES).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('')}</select></div>
-        <div class="f"><label>स्रोत</label>
-          <input name="source" value="News Uddan" maxlength="60" readonly style="background:#f1f2f5;color:#6b7280"></div>
-      </div>
-      <div class="f"><label>दूसरी श्रेणी (वैकल्पिक)</label>
-        <select name="category2"><option value="">कोई दूसरी श्रेणी नहीं</option>${Object.entries(CATEGORIES).filter(([k]) => k !== 'trending').map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('')}</select>
-        <div class="hint">एक ही खबर दो श्रेणियों में दिखाई जा सकती है; मुख्य पृष्ठ पर पिन अलग से करें।</div></div>
-      <div class="grid">
-        <div class="f"><label>राज्य (राज्य समाचार के लिए)</label>
-          <select name="state">${stateSelectOptions('uttar-pradesh')}</select></div>
-        <div class="f"><label>जिला</label>
-          <input name="district" placeholder="जैसे: अमेठी" maxlength="80"></div>
-      </div>
-      <div class="f"><label>मूल समाचार की भाषा</label>
-        <select name="sourceLanguage">${sourceLanguageOptions()}</select>
-        <div class="hint">लखनऊ/अमेठी और उत्तर प्रदेश की खबरें मूल रूप से हिंदी रहेंगी। दूसरे राज्यों में सूची से भाषा चुनें या राज्य के तय default का उपयोग करें। अंग्रेज़ी मूल समाचार नहीं; यह पाठक के लिए अनुवाद विकल्प है।</div></div>
-      <div class="grid">
-        <div class="f"><label>इलाका / सड़क / ब्लॉक (अगर लागू हो)</label>
-          <input name="locality" placeholder="जैसे: गौरीगंज, जगदीशपुर, सड़क/मोहल्ला" maxlength="100"></div>
-        <div class="f"><label>रिपोर्टिंग बायलाइन</label>
-          <select name="byline">${BYLINES.map((x) => `<option value="${esc(x)}">${esc(x)}</option>`).join('')}</select></div>
-      </div>
-      <div class="f"><label>इमेज URL / स्थान की फोटो (optional)</label>
-        <input id="articleImage" name="image" placeholder="https://... या Admin से upload की हुई thumbnail URL" maxlength="500">
-        <div class="hint">स्थान की असली फोटो तभी लगाएँ जब उपयोग का अधिकार हो; upload की सुविधा नीचे है।</div></div>
-      <div class="f"><label>खबर का विवरण * (अपने शब्दों में — 2-5 लाइन)</label>
-        <textarea name="desc" required rows="14" style="min-height:280px;font-size:14.5px;line-height:1.7"
-          placeholder="खबर अपने शब्दों में लिखें...&#10;&#10;Paragraph ke beech ek khali line chhodo — website par alag paragraph ban jayega.&#10;&#10;Sankhyatmak tathy (12,000 characters tak) bhi likh sakte ho."></textarea>
-        <div class="hint" style="background:#fff8e6;border:1px solid #ffe0a3;color:#8a5a00;padding:9px 12px;border-radius:8px;margin-top:8px">
-          ⚖️ <b>कॉपीराइट नियम:</b> किसी और की खबर का टेक्स्ट copy-paste <b>न</b> करें। तथ्य वही रखें, शब्द अपने लिखें।
-          <br>👤 <b>बायलाइन:</b> News Uddan Team / Siddhivinayak Reporting दिखेगी; तथ्य के लिए ज़रूरी व्यक्ति-नाम न हटाएँ और संदर्भ लिंक दें.
-        </div></div>
-      <div class="f"><label>हिंदी पढ़ने वाला अनुवाद (राज्य-भाषा की खबर के लिए; वैकल्पिक)</label>
-        <input name="titleHi" placeholder="हिंदी शीर्षक" maxlength="200">
-        <textarea name="descHi" rows="5" placeholder="हिंदी अनुवाद"></textarea></div>
-      <div class="f"><label>English reading translation (वैकल्पिक)</label>
-        <input name="titleEn" placeholder="English translated headline" maxlength="200">
-        <textarea name="descEn" rows="5" placeholder="English translation of the same report"></textarea>
-        <div class="hint">यह उसी खबर का पाठक-अनुवाद है—अलग अंग्रेज़ी खबर नहीं। Translation provider configured होने पर खाली अनुवाद अपने-आप बन सकते हैं।</div></div>
-      <div class="grid">
-        <div class="f"><label>अवधी (केवल स्पष्ट अनुरोध पर)</label>
-          <label style="display:flex;gap:8px;align-items:flex-start;font-weight:600;margin-top:8px"><input type="checkbox" name="awadhiRequested" value="1" style="width:auto;margin-top:4px"> इस खबर के लिए अवधी जोड़ने का अनुरोध है</label>
-          <input name="titleAw" placeholder="अवधी शीर्षक (यदि तैयार हो)" maxlength="200">
-          <textarea name="descAw" rows="5" placeholder="अवधी अनुवाद (यदि तैयार हो)"></textarea></div>
-        <div class="f"><label>कृषि/सरकारी योजना का आधिकारिक स्रोत URL</label>
-          <input name="sourceUrl" placeholder="https://सरकारी-विभाग..." maxlength="800">
-          <label style="display:flex;gap:8px;align-items:flex-start;font-weight:600;margin-top:8px"><input type="checkbox" name="sourceChecked" value="1" style="width:auto;margin-top:4px"> मैंने स्रोत खोलकर योजना/राशि/तारीख की पुष्टि की है</label>
-          <div class="hint">कृषि, subsidy या नए यंत्र की खबर बिना source check के publish नहीं होगी।</div></div>
-      </div>
-      <div class="f"><label>वीडियो URL (optional; upload नीचे से करें)</label>
-        <input id="articleVideo" name="videoUrl" placeholder="/media/… या YouTube/Vimeo HTTPS link" maxlength="800">
-        <div class="hint">केवल MP4/WebM upload या सुरक्षित YouTube/Vimeo embed स्वीकार होगा।</div></div>
-      <div class="f"><label>मूल/संदर्भ लिंक (optional)</label>
-        <input name="link" placeholder="https://..." maxlength="500">
-        <div class="hint">इसे article metadata में रखा जाएगा; ऊपर का source URL सत्यापन/संदर्भ के लिए है।</div></div>
-      <div class="hint" style="background:#fff8e6;border:1px solid #ffe0a3;color:#8a5a00;padding:9px 12px;border-radius:8px;margin-bottom:14px">
-        बायलाइन केवल रिपोर्टर credit है। खबर के तथ्य में किसी व्यक्ति का नाम ज़रूरी हो, तो सटीकता के लिए उसे नहीं हटाएँ; स्रोत और संदर्भ साफ रखें।
-      </div>
-      <button class="btn p" type="submit">✓ खबर पब्लिश करें</button>
-    </form>
-  </div>
+  ${adminEnhancements.renderStoryForm({ article: editing, categories: CATEGORIES, states: STATES, esc })}
 
-  <div class="card" style="background:#f6fbff;border-color:#cfe0ff">
-    <h2><span class="b"></span>🎬 Video / स्थान thumbnail upload</h2>
-    <div id="mediaStatus" class="media-status">Storage status जाँचा जा रहा है…</div>
-    <div class="media-grid">
-      <div class="f"><label>वीडियो file (MP4 / WebM; अधिकतम 150 MB)</label>
-        <input id="mediaVideoFile" type="file" accept="video/mp4,video/webm">
-        <button id="uploadVideoButton" type="button" class="btn g" style="margin-top:8px">Video upload करके खबर से जोड़ें</button></div>
-      <div class="f"><label>स्थान की thumbnail (JPEG / PNG / WebP; अधिकतम 10 MB)</label>
-        <input id="mediaThumbFile" type="file" accept="image/jpeg,image/png,image/webp">
-        <button id="uploadThumbButton" type="button" class="btn g" style="margin-top:8px">Thumbnail upload करके जोड़ें</button></div>
-    </div>
-    <div class="hint">Upload केवल configured persistent disk पर चालू होगा। यह form तैयार वीडियो/thumbnail जोड़ता है; voice-clone से auto-video तभी चालू होगा जब voice-provider और consent सेट हों। दिन की अधिकतम upload limit 3 है।</div>
-  </div>
+  <div class="card" id="workflowReadiness"><h2><span class="b"></span>अनुवाद, मीडिया और Telegram की तैयारी</h2><div id="workflowReadinessStatus" class="hint">सुरक्षित status जाँचा जा रहा है…</div></div>
 
   <div class="card" style="background:linear-gradient(135deg,#fff8f6,#fffdf7);border-color:#ffd7d2">
     <h2><span class="b"></span>🔥 ट्रेंडिंग कैसे काम करता है</h2>
@@ -3247,39 +3263,32 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
     </div>
   </div>
 
-  <div class="card" style="background:#f6f8ff;border-color:#d3e0ff">
-    <h2><span class="b"></span>🧾 स्रोत से अपनी रिपोर्ट तैयार करें</h2>
-    <div style="font-size:13px;color:#3d4855;line-height:1.75;background:#fff;border:1px solid #e3e9f5;border-radius:10px;padding:11px 13px">
-      पूरा article copy-paste करके “अपनी खबर” बनाना बंद रखा गया है। नई रिपोर्ट ऊपर वाले form में अपने शब्दों में लिखें, ज़रूरी स्रोत URL दें, तथ्य/राशि/तारीख जाँचें और व्यक्ति के नाम केवल तभी रखें जब वे तथ्य के लिए प्रासंगिक हों। अनुवाद भी publish करने से पहले मानव द्वारा जाँचे जाएँ।
-    </div>
-  </div>
-
-  <div class="card">
+  <div class="card" id="ownNewsCard">
     <h2><span class="b"></span>आपकी खबरें (${own.length})</h2>
-    <table>
+    <div class="f"><label for="ownNewsSearch">खबर खोजें</label><input id="ownNewsSearch" type="search" placeholder="शीर्षक, विवरण, राज्य या कैटेगरी से खोजें"></div>
+    <table id="ownNewsTable">
       <tr><th></th><th>शीर्षक</th><th>कैटेगरी</th><th>ट्रेंड</th><th>क्रिया</th></tr>
       ${rows || '<tr><td colspan="5" style="color:#6b7280">अभी कोई खबर नहीं — ऊपर से पहली खबर लिखें</td></tr>'}
     </table>
   </div>
 
   <div class="card" style="background:${ghReady() ? '#f2fbf7' : '#fff8f0'};border-color:${ghReady() ? '#c9ecdd' : '#ffd9b3'}">
-    <h2><span class="b"></span>${ghReady() ? '☁️ डेटा सुरक्षित है (ऑटो-बैकअप चालू)' : '💾 बैकअप सेट नहीं है'}</h2>
+    <h2><span class="b"></span>${ghReady() ? '☁️ Private backup configured (privacy check required)' : '💾 Private GitHub backup बंद है'}</h2>
     <div style="font-size:13.5px;line-height:1.85;color:#33414a">
       ${ghReady()
-        ? `✅ आपकी <b>${ownNews.length}</b> खबरें और सेटिंग GitHub पर सेव हो रही हैं।<br>
+        ? `✅ Private GitHub backup configured for <b>${ownNews.length}</b> खबरें और settings. Repository privacy is verified before each read/write; public repos are blocked.<br>
            🕒 पिछला बैकअप: <b>${settings.lastBackup ? new Date(settings.lastBackup).toLocaleString('hi-IN') : 'पहला बैकअप बाकी'}</b>${settings.lastBackupOk ? ' · ' + esc(settings.lastBackupOk) : ''}<br>
            🔄 साइट रीस्टार्ट होने पर खबरें <b>अपने आप वापस</b> आ जाती हैं — बटन दबाने की ज़रूरत नहीं।<br>
            ${settings.lastBackupErr ? `<span style="color:#b91c1c">⚠️ पिछली गड़बड़: ${esc(settings.lastBackupErr)}</span>` : '<span style="color:#0f766e">कोई गड़बड़ नहीं</span>'}`
-        : `अभी हर बदलाव सिर्फ़ सर्वर की मेमोरी में है — रीस्टार्ट पर चला जाएगा।<br>
-           <b>एक बार</b> नीचे विज्ञापन सेटिंग में GitHub token भर दो, फिर बैकअप हमेशा अपने आप होता रहेगा।`}
+        : `App अपना local data path और private recovery snapshots इस्तेमाल करता है। Host की disk persistent है या नहीं, DATA_DIR mount जाँचें; public GitHub backup OFF है।<br>
+           अगर private GitHub backup चाहें तो hosting Environment में token और private-only flags set करें; Admin form में कोई secret paste न करें।`}
     </div>
   </div>
 
   <div class="card" style="background:#fff8f0;border-color:#ffd9b3">
     <h2><span class="b"></span>💾 मैनुअल बैकअप (वैकल्पिक)</h2>
     <div style="font-size:13px;color:#5a4020;line-height:1.75;margin-bottom:11px">
-      Render का फ्री प्लान हर बार नई फाइल से शुरू होता है। इसलिए <b>नई खबरें डालने के बाद</b> यह बटन दबाकर बैकअप रखें।
-      बैकअप में आपकी सारी खबरें, विज्ञापन सेटिंग और आंकड़े आ जाते हैं।
+      इस download में खबरें, settings और analytics हो सकते हैं। इसे निजी device पर रखें—chat या public repo में upload न करें। Persistent disk/backup की पुष्टि के लिए अपने hosting plan और DATA_DIR mount को अलग से जाँचें।
     </div>
     <div style="display:flex;gap:9px;flex-wrap:wrap;margin-bottom:13px">
       <a class="btn" href="/admin/backup" style="background:#0f766e;text-decoration:none;display:inline-block;width:auto;padding:12px 20px">⬇️ बैकअप डाउनलोड करें (${ownNews.length} खबरें)</a>
@@ -3287,8 +3296,7 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
     <div style="margin:14px 0 6px;padding:13px;background:#fff;border:1px solid #ffe0b3;border-radius:11px">
       <div style="font-weight:800;font-size:14px;color:#7a4a00;margin-bottom:6px">☁️ ऑटो-बैकअप (GitHub पर) — बटन दबाने की ज़रूरत नहीं</div>
       <div style="font-size:12.5px;color:#6b4c1f;line-height:1.7;margin-bottom:9px">
-        एक बार सेट कर दो, फिर <b>हर बदलाव के 20 सेकंड बाद</b> आपकी खबरें अपने आप GitHub पर सेव हो जाएंगी।
-        साइट रीस्टार्ट होने पर वो अपने आप वापस आ जाएंगी।
+        केवल Environment में private-only flags/token और verified private repo सेट होने पर ही बदलाव backup/restore होंगे। Privacy check fail हो तो कोई data GitHub पर नहीं भेजा जाएगा।
       </div>
       ${ghReady()
         ? `<div style="font-size:12.5px;line-height:1.8;color:#33414a">
@@ -3301,7 +3309,7 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
              <a class="btn" href="/admin/cloudload" style="background:#2f6fed;color:#fff;text-decoration:none;width:auto;padding:11px 18px;display:inline-block">♻️ GitHub से वापस लाओ</a>
            </div>`
         : `<div style="font-size:12.5px;color:#7a5200;background:#fff8e6;border:1px solid #ffe0a3;border-radius:8px;padding:9px 11px;line-height:1.7">
-             अभी सेट नहीं है। नीचे विज्ञापन सेटिंग में <b>GitHub token</b> और <b>repo</b> भरें (एक बार का काम)।
+             अभी सेट नहीं है। Private-only backup के लिए Environment token/flags और private repo आवश्यक हैं; सार्वजनिक repo पर backup नहीं होगा.
            </div>`}
     </div>
 
@@ -3315,8 +3323,8 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
   <div class="card" style="background:#f7fffb;border-color:#c9ecdd">
     <h2><span class="b"></span>⚡ आज का काम (5 मिनट में)</h2>
     <div style="font-size:13.5px;line-height:1.9;color:#33414a">
-      <b>1.</b> नई खबरें: <b>${ownNews.length}</b> प्रकाशित (रोज़ 8 अपने आप बढ़ रही हैं) ${ownNews.length < 60 ? `— <span style="color:#d92027">${60 - ownNews.length} और चाहिए</span>` : '— <span style="color:#0f766e">AdSense के लिए तैयार ✅</span>'}<br>
-      <b>2.</b> 🤖 ऑटो-खबर: रोज़ अपने आप 6 ताज़ा खबरें (आज का दिन, मौसम, बाज़ार भाव, सेहत) बनती हैं — बिना आपके कुछ किए।<br>
+      <b>1.</b> नई खबरें: <b>${ownNews.length}</b> प्रकाशित — इस build में scheduled auto-publish default बंद है।<br>
+      <b>2.</b> 📝 खबर तभी public होगी जब आप Admin से सेव करें या allowlisted Telegram से स्पष्ट <code>/publish</code> command दें।<br>
       <b>3.</b> 💰 विज्ञापन: ${(settings.adTop || settings.adBottom || settings.adInArticle || settings.adSidebar || settings.houseAd) ? '<span style="color:#0f766e"><b>चालू</b> — साइट पर दिख रहा है</span>' : '<b style="color:#d92027">कोई ad code नहीं भरा</b> — नीचे विज्ञापन सेटिंग में Adsterra का code डालें या अपना विज्ञापन लिखें'}<br>
       <b>4.</b> 🌐 बाहर के लिंक: ${settings.hideExternal === '0' ? 'दिख रहे हैं' : '<span style="color:#0f766e">छिपे हुए — सब News Uddan पर खुलता है</span>'}
     </div>
@@ -3358,13 +3366,10 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
         <div class="hint">91 + 10 अंक, कोई स्पेस नहीं। जैसे <b>919876543210</b> → t.me/+919876543210</div></div>
       <div class="f"><label>📢 Telegram channel link (optional — साइट पर "हमारा चैनल" बनेगा)</label>
         <input name="tgChannel" value="${esc(settings.tgChannel || '')}" placeholder="https://t.me/NewsUddan"></div>
-      <div class="f"><label>☁️ GitHub token (ऑटो-बैकअप के लिए — sirf is repo ka)</label>
-        <input name="ghToken" value="${esc(settings.ghToken || '')}" placeholder="github_pat_…" autocomplete="off">
-        <div class="hint">github.com → Settings → Developer settings → <b>Personal access tokens → Fine-grained tokens</b> → New token →
-          Repository access: <b>Only select repositories</b> → <b>news-uddan</b> chuno →
-          Permissions: <b>Contents = Read and write</b> → Generate → token copy karke yahan paste karo.</div></div>
+      <div class="f"><label>☁️ Private GitHub backup credentials</label>
+        <div class="hint">Token को सिर्फ hosting provider के Environment में <code>PRIVATE_GITHUB_TOKEN</code> नाम से रखें। फिर <code>ENABLE_GITHUB_BACKUP=1</code> और <code>GITHUB_BACKUP_PRIVATE=1</code> लगाएँ। हर read/write से पहले app GitHub API से repo का <code>private=true</code> होना जाँचेगा; public repo को कभी लिखे/पढ़ेगा नहीं। Token इस Admin form या data backup में नहीं रखा जाता।</div></div>
       <div class="f"><label>☁️ GitHub repo</label>
-        <input name="ghRepo" value="${esc(settings.ghRepo || 'anilkumarshukla16031966-droid/news-uddan')}" placeholder="user/repo"></div>
+        <input name="ghRepo" value="${esc(settings.ghRepo || '')}" placeholder="your-account/private-archive"></div>
       <div class="f"><label>☁️ बैकअप फाइल का रास्ता</label>
         <input name="ghPath" value="${esc(settings.ghPath || 'data/own-news.json')}" placeholder="data/own-news.json">
         <div class="hint">इसी नाम से repo में फाइल बनेगी — उसे छेड़ना नहीं।</div></div>
@@ -3375,10 +3380,10 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
         </select></div>
       <div class="f"><label>🤖 रोज़ 8 बड़ी खबरें अपने आप (auto-publish)</label>
         <select name="autoNews">
-          <option value="1"${settings.autoNews !== '0' ? ' selected' : ''}>चालू रखो — रोज़ 8 खबरें अपने आप पब्लिश हों (recommended)</option>
-          <option value="0"${settings.autoNews === '0' ? ' selected' : ''}>बंद रखो — सिर्फ मैं खुद खबर डालूँगा</option>
+          <option value="1"${AUTO_NEWS_ENABLED && settings.autoNews !== '0' ? ' selected' : ''}${AUTO_NEWS_ENABLED ? '' : ' disabled'}>चालू — केवल Environment opt-in के बाद</option>
+          <option value="0"${!AUTO_NEWS_ENABLED || settings.autoNews === '0' ? ' selected' : ''}>बंद — डिफ़ॉल्ट</option>
         </select>
-        <div class="hint">वक्त: सुबह 5, 7:30, 10, 12:30, दोपहर 3, शाम 5:30, रात 8 और 10 बजे — हर खबर 30-40 पैराग्राफ की।</div></div>
+        <div class="hint">इस अलग build में auto-publish default OFF है; चालू करने के लिए Render Environment में AUTO_NEWS_ENABLED=1 भी आवश्यक है।</div></div>
       <div class="f"><label>ads.txt का कंटेंट (कोई ad network approve हो तो यहां paste करें)</label>
         <textarea name="adsTxt" placeholder="google.com, pub-XXXX, DIRECT, f08c47fec0942fa0">${esc(settings.adsTxt || '')}</textarea>
         <div class="hint">यह साइट के /ads.txt पर दिखेगा। AdSense/Adsterra दोनों को यह चाहिए होता है।</div></div>
@@ -3425,31 +3430,65 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
 
 </div>
 <script>
-// Validation, storage status, and admin-only media upload helpers.
+// Search and one-form direct thumbnail upload; article data is submitted only after upload succeeds.
 (function(){
   var qs=new URLSearchParams(location.search), alertBox=document.getElementById('formAlert');
-  var messages={missing:'हिंदी या चुनी हुई मूल भाषा में शीर्षक और समाचार-विवरण भरना ज़रूरी है।',translations:'अनुवाद के शीर्षक और विवरण दोनों पूरे भरें, या Render में स्वचालित अनुवाद सेवा configure करें।',state:'राज्य श्रेणी के लिए राज्य चुनना ज़रूरी है।',language:'इस राज्य की मूल भाषा सूची में स्पष्ट चुनें।',krishi:'कृषि/योजना समाचार के लिए आधिकारिक स्रोत URL और स्रोत-जाँच आवश्यक है।',source:'स्रोत URL सही http/https लिंक होना चाहिए।',rewrite:'अपनी सत्यापित रिपोर्ट अपने शब्दों में लिखें।',video:'वीडियो URL allowlist में नहीं है; स्थानीय upload या स्वीकृत HTTPS लिंक उपयोग करें।',image:'चित्र का URL सही HTTPS लिंक या upload किया हुआ /media लिंक होना चाहिए।'};
-  var err=qs.get('err');if(err&&messages[err]){alertBox.textContent=messages[err];alertBox.style.display='block';}
-  if(location.search.includes('ok=1'))window.scrollTo({top:0,behavior:'smooth'});
-  var statusBox=document.getElementById('mediaStatus'), videoBtn=document.getElementById('uploadVideoButton'), thumbBtn=document.getElementById('uploadThumbButton');
-  function lockUploads(disabled){if(videoBtn)videoBtn.disabled=disabled;if(thumbBtn)thumbBtn.disabled=disabled;}
-  function formatBytes(n){if(!n)return '0 B';var u=['B','KB','MB','GB','TB'],i=0;while(n>=1024&&i<u.length-1){n/=1024;i++}return n.toFixed(i?1:0)+' '+u[i]}
-  fetch('/api/admin/media',{cache:'no-store',credentials:'same-origin'}).then(function(r){if(!r.ok)throw new Error('Status unavailable');return r.json()}).then(function(d){
-    var s=d.storage||{};
-    if(!s.enabled){statusBox.textContent='Upload अभी बंद है ('+(s.reason||'persistent storage configured नहीं')+'). Render में paid persistent disk mount और MEDIA_DIR / MEDIA_MAX_BYTES set करने के बाद ही चालू करें।';lockUploads(true);return}
-    statusBox.textContent='Storage: '+formatBytes(s.usedBytes)+' / '+formatBytes(s.maxBytes)+' · free '+formatBytes(s.freeBytes)+' · videos '+s.videoCount+' · आज '+s.videosUploadedToday+'/'+s.dailyVideoLimit+' uploads';lockUploads(false);
-  }).catch(function(){statusBox.textContent='Storage status नहीं मिला। Upload सुरक्षित रूप से disabled रखा गया है।';lockUploads(true)});
-  function uploadFile(file,kind,targetId,button){
-    if(!file){statusBox.textContent='पहले file चुनें।';return}
-    button.disabled=true;var old=button.textContent;button.textContent='Upload हो रहा है…';
-    fetch('/admin/media/upload?kind='+encodeURIComponent(kind),{method:'POST',credentials:'same-origin',headers:{'Content-Type':file.type||'application/octet-stream'},body:file})
-      .then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.error||'Upload failed');return j})})
-      .then(function(j){var input=document.getElementById(targetId);if(input)input.value=j.url||'';var s=j.storage||{};statusBox.textContent='Upload सफल ✅ '+formatBytes(j.bytes)+' · '+(kind==='video'?'वीडियो':'thumbnail')+' खबर के form में जुड़ गई। Storage '+formatBytes(s.usedBytes)+' / '+formatBytes(s.maxBytes);})
-      .catch(function(e){statusBox.textContent='Upload नहीं हुआ: '+e.message})
-      .finally(function(){button.disabled=false;button.textContent=old;});
-  }
-  if(videoBtn)videoBtn.addEventListener('click',function(){uploadFile(document.getElementById('mediaVideoFile').files[0],'video','articleVideo',videoBtn)});
-  if(thumbBtn)thumbBtn.addEventListener('click',function(){uploadFile(document.getElementById('mediaThumbFile').files[0],'thumbnail','articleImage',thumbBtn)});
+  var messages={missing:'शीर्षक और खबर का विवरण भरें।',category:'एक वैध कैटेगरी चुनें।',state:'एक वैध राज्य चुनें।',translations:'Hindi translation service configure नहीं है; गैर-हिंदी खबर publish नहीं हुई।',language:'भाषा पहचान नहीं हुई; provider configure करें या मूल भाषा में साफ़ text दें।',image:'Thumbnail URL/फाइल वैध नहीं है।',save:'खबर सुरक्षित नहीं हुई; पुराना data बदला नहीं गया।',settings:'Settings save नहीं हुईं; पुरानी values बदली नहीं गईं। Storage permissions/space जाँचें और जरूरत पर private backup से recover करें.',restore:'Restore पूरा नहीं हुआ; किसी store की earlier merge आंशिक रूप से बची हो सकती है। Readiness जाँचें और private backup सुरक्षित रखें.',analytics:'Analytics restore सुरक्षित नहीं हुई; मौजूदा analytics नहीं बदली गई।',"delete-disabled":'खबर हटाना बंद है; Edit का उपयोग करें।',"edit-missing":'यह खबर नहीं मिली; सूची से सही Edit चुनें।',"media-disabled":'Thumbnail storage चालू नहीं है।'};
+  var err=qs.get('err');if(err&&messages[err]&&alertBox){alertBox.textContent=messages[err];alertBox.style.display='block';}
+  if(qs.has('edit')){setTimeout(function(){var f=document.getElementById('storyForm');if(f)f.scrollIntoView({behavior:'smooth',block:'start'});},80);}
+  var search=document.getElementById('ownNewsSearch');
+  if(search)search.addEventListener('input',function(){
+    var q=search.value.trim().toLocaleLowerCase();
+    document.querySelectorAll('#ownNewsTable tr[data-search]').forEach(function(row){row.hidden=!!q&&!String(row.getAttribute('data-search')||'').toLocaleLowerCase().includes(q);});
+  });
+  var readiness=document.getElementById('workflowReadinessStatus');
+  if(readiness)fetch('/api/admin/readiness',{cache:'no-store',credentials:'same-origin'}).then(function(r){if(!r.ok)throw new Error('status');return r.json();}).then(function(d){
+    var tr=d.translationEnabled&&d.translationReady?'Hindi auto-translation: ready (original is kept).':'Hindi auto-translation: not configured; non-Hindi publish is blocked.';
+    var data=d.dataWriteSafe?'Local/private data health: OK.':'Local/private data safety check failed; writes and backups are blocked. Recover/check storage first.';
+    var st=d.storage||{};
+    var media=st.enabled?'Media upload: ON · '+Math.round((st.freeBytes||0)/1024/1024)+' MB free · max '+Math.round((st.maxBytes||0)/1024/1024)+' MB.':'Media upload: OFF · '+(st.reason||'persistent storage is not verified');
+    var tg=d.telegramConfigured?'Telegram: configuration flags present; webhook/bot reachability not verified.':'Telegram: OFF / credentials or allowlist not configured.';
+    var vd=d.onDemandVideo||{};
+    var video=vd.ready?'Silent caption video prerequisites pass; daily cap '+((vd.storage&&vd.storage.dailyVideoLimit)||3)+'.':'Silent caption video: OFF / '+(vd.reason||'prerequisites not ready');
+    readiness.textContent=data+' '+tr+' '+media+' '+tg+' '+video;
+  }).catch(function(){if(readiness)readiness.textContent='Readiness status unavailable; translation, media, Telegram and video remain fail-closed.';});
+  var form=document.getElementById('storyEditorForm');
+  if(!form)return;
+  var fileInput=document.getElementById('storyThumbFile'), hiddenImage=document.getElementById('articleImage');
+  var statusBox=document.getElementById('mediaStatus'), preview=document.getElementById('thumbPreview');
+  var removeButton=document.getElementById('removeThumbButton'), submitButton=document.getElementById('storySubmitButton');
+  var storageEnabled=false, uploadBusy=false;
+  function setStatus(text,ok){if(!statusBox)return;statusBox.textContent=text;statusBox.style.borderColor=ok?'#a7dcc0':'#e6e8ec';}
+  fetch('/api/admin/media',{cache:'no-store',credentials:'same-origin'}).then(function(r){if(!r.ok)throw new Error('status');return r.json();}).then(function(d){
+    var s=d.storage||{};storageEnabled=!!s.enabled;
+    if(!storageEnabled){setStatus('Thumbnail upload बंद है: '+(s.reason||'persistent storage verify/configure नहीं है')+'. बिना फोटो के post कर सकते हैं।',false);return;}
+    setStatus('Thumbnail storage चालू · '+Math.round((s.freeBytes||0)/1024/1024)+' MB free · image max 10 MB.',true);
+  }).catch(function(){storageEnabled=false;setStatus('Storage status नहीं मिला; upload सुरक्षित रूप से बंद रखा गया है।',false);});
+  if(fileInput)fileInput.addEventListener('change',function(){
+    var file=fileInput.files&&fileInput.files[0];if(!file)return;
+    if(file.size>10*1024*1024){fileInput.value='';setStatus('Image 10 MB से बड़ी है; छोटी PNG/JPEG/WebP चुनें।',false);return;}
+    if(!new RegExp('^image/(jpeg|png|webp)$').test(file.type)){fileInput.value='';setStatus('केवल JPEG, PNG या WebP image चुनें।',false);return;}
+    if(preview){var u=URL.createObjectURL(file);preview.innerHTML='<img src="'+u+'" alt="नई thumbnail preview" style="max-width:220px;max-height:130px;border-radius:8px;object-fit:cover">';}
+    setStatus(storageEnabled?'फोटो चुनी गई; Publish/Save दबाने पर इसी खबर के साथ upload होगी।':'Storage बंद है; इस फोटो को अभी upload नहीं किया जा सकता।',storageEnabled);
+    if(removeButton)removeButton.style.display='inline-block';
+  });
+  if(removeButton)removeButton.addEventListener('click',function(){
+    if(hiddenImage)hiddenImage.value='';if(fileInput)fileInput.value='';
+    if(preview)preview.innerHTML='<span style="color:#6b7280">इस खबर से thumbnail हटेगी; file server से delete नहीं होगी।</span>';
+    removeButton.style.display='none';setStatus('इस post से image reference हटेगा; media file delete नहीं होगी.',true);
+  });
+  form.addEventListener('submit',function(e){
+    var file=fileInput&&fileInput.files&&fileInput.files[0];
+    if(!file||uploadBusy)return;
+    e.preventDefault();
+    if(!storageEnabled){setStatus('Upload बंद है; photo के बिना submit करें या verified storage उपलब्ध होने का इंतज़ार करें।',false);return;}
+    if(file.size>10*1024*1024||!new RegExp('^image/(jpeg|png|webp)$').test(file.type)){setStatus('Image format या size सही नहीं है।',false);return;}
+    uploadBusy=true;if(submitButton)submitButton.disabled=true;setStatus('Thumbnail upload हो रही है…',true);
+    fetch('/admin/media/upload?kind=thumbnail',{method:'POST',credentials:'same-origin',headers:{'Content-Type':file.type},body:file})
+      .then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.error||'Upload fail');return j;});})
+      .then(function(j){if(hiddenImage)hiddenImage.value=j.url||'';setStatus('Thumbnail upload सफल; अब post/save किया जा रहा है…',true);HTMLFormElement.prototype.submit.call(form);})
+      .catch(function(error){uploadBusy=false;if(submitButton)submitButton.disabled=false;setStatus('Thumbnail upload नहीं हुई: '+String(error.message||error).slice(0,160),false);});
+  });
 })();
 </script>
 </body></html>`;
@@ -3497,14 +3536,45 @@ function sitemap() {
 }
 
 // ---------------------------------------------------------------------------
-// CLOUD BACKUP (GitHub) — Render restart hone par bhi khabren wapas aa jayengi
-//   Render ka disk pakka nahi hai, isliye data GitHub me rakhte hain.
-//   Token sirf is repo ke liye (fine-grained) — admin me bharo.
+// CLOUD BACKUP (GitHub) — optional, default OFF.
+//   Only Environment credentials and an API-verified private repo can be read/written.
 // ---------------------------------------------------------------------------
 let cloudSaving = false;
 
 function ghReady() {
-  return !!(settings.ghToken && settings.ghRepo && settings.ghPath);
+  // Public-repo backup is blocked unless the operator opts in AND the GitHub API verifies privacy.
+  return privateGitHubBackup.canAttemptPrivateBackup({
+    enabled: process.env.ENABLE_GITHUB_BACKUP === '1',
+    privateOnly: process.env.GITHUB_BACKUP_PRIVATE === '1',
+    token: process.env.PRIVATE_GITHUB_TOKEN, repo: settings.ghRepo, contentPath: settings.ghPath,
+  });
+}
+const verifyGitHubRepositoryPrivacy = privateGitHubBackup.createRepositoryPrivacyVerifier(async (repositoryName) => {
+  const [owner, repo] = repositoryName.split('/');
+  return ghRequest(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, { method: 'GET' });
+});
+async function verifyPrivateGitHubRepo(repositoryName = settings.ghRepo) {
+  const repoName = String(repositoryName || '').trim();
+  if (!ghReady() || repoName !== String(settings.ghRepo || '').trim()) return false;
+  try {
+    const verifiedPrivate = await verifyGitHubRepositoryPrivacy(repoName);
+    if (!verifiedPrivate) {
+      if (String(settings.ghRepo || '').trim() === repoName) {
+        settings.lastBackupErr = 'GitHub repository is not confirmed private; backup and restore are blocked.';
+        saveSettings(true);
+      }
+      console.warn('[cloud] repository privacy could not be verified; no backup/restore was performed');
+      return false;
+    }
+    return true;
+  } catch (error) {
+    if (String(settings.ghRepo || '').trim() === repoName) {
+      settings.lastBackupErr = 'GitHub private-repository verification failed.';
+      saveSettings(true);
+    }
+    console.warn('[cloud] repository privacy check failed; no backup/restore was performed:', String(error && error.message || error).slice(0, 120));
+    return false;
+  }
 }
 
 function b64(str) { return Buffer.from(str, 'utf8').toString('base64'); }
@@ -3514,7 +3584,7 @@ async function ghRequest(pathName, opts = {}) {
   const res = await fetch('https://api.github.com' + pathName, {
     ...opts,
     headers: {
-      Authorization: 'Bearer ' + settings.ghToken,
+      Authorization: 'Bearer ' + String(process.env.PRIVATE_GITHUB_TOKEN || ''),
       Accept: 'application/vnd.github+json',
       'X-GitHub-Api-Version': '2022-11-28',
       'Content-Type': 'application/json',
@@ -3530,17 +3600,23 @@ async function ghRequest(pathName, opts = {}) {
 
 async function cloudSave(force = false) {
   if (!ghReady() || cloudSaving) return false;
+  if (!ownNewsSafeToWrite || !settingsSafeToWrite || !analyticsSafeToWrite) return false;
+  const repoName = String(settings.ghRepo || '').trim();
+  const contentPath = String(settings.ghPath || '').trim();
   if (!force && settings.autoBackup !== '1') return false;
   cloudSaving = true;
   const t0 = Date.now();
   try {
+    if (!await verifyPrivateGitHubRepo(repoName)) return false;
+    if (!ghReady() || String(settings.ghRepo || '').trim() !== repoName ||
+        String(settings.ghPath || '').trim() !== contentPath || (!force && settings.autoBackup !== '1')) return false;
     const payload = JSON.stringify({
       at: Date.now(),
       ownNews,
       settings: { ...settings, ghToken: '' },   // token kabhi backup me nahi jata
       analytics: { totalViews: analytics.totalViews, days: analytics.days, since: analytics.since },
     });
-    const pathName = '/repos/' + settings.ghRepo + '/contents/' + settings.ghPath;
+    const pathName = '/repos/' + repoName + '/contents/' + contentPath;
     // pehle current sha lo
     const cur = await ghRequest(pathName + '?ref=main', { method: 'GET' });
     const sha = cur.ok && cur.data && cur.data.sha ? cur.data.sha : undefined;
@@ -3570,23 +3646,29 @@ async function cloudSave(force = false) {
 
 async function cloudLoad() {
   if (!ghReady()) return false;
+  if (!ownNewsSafeToWrite || !settingsSafeToWrite || !analyticsSafeToWrite) return false;
+  const repoName = String(settings.ghRepo || '').trim();
+  const contentPath = String(settings.ghPath || '').trim();
   try {
-    const pathName = '/repos/' + settings.ghRepo + '/contents/' + settings.ghPath + '?ref=main';
+    if (!await verifyPrivateGitHubRepo(repoName)) return false;
+    if (!ghReady() || String(settings.ghRepo || '').trim() !== repoName ||
+        String(settings.ghPath || '').trim() !== contentPath) return false;
+    const pathName = '/repos/' + repoName + '/contents/' + contentPath + '?ref=main';
     const r = await ghRequest(pathName, { method: 'GET' });
     if (!r.ok || !r.data || !r.data.content) return false;
     const data = JSON.parse(unb64(r.data.content));
     if (Array.isArray(data.ownNews) && data.ownNews.length) {
-      const have = new Set(ownNews.map((a) => a.id));
-      let added = 0;
-      for (const a of data.ownNews) if (!have.has(a.id)) { ownNews.push(a); added++; }
-      ownNews.sort((x, y) => y.ts - x.ts);
-      saveOwn();
-      console.log(`[cloud] restore — ${added} khabren wapas mili (total ${ownNews.length})`);
+      const previous = ownNews;
+      const merged = privateData.mergeNewsById(ownNews, data.ownNews);
+      ownNews = merged.items;
+      if (!saveOwn()) { ownNews = previous; return false; }
+      console.log(`[cloud] restore — ${merged.added} khabren wapas mili (total ${ownNews.length})`);
     }
     if (data.settings && typeof data.settings === 'object') {
+      const previousSettings = settings;
       const keepToken = settings.ghToken;
-      settings = { ...settings, ...data.settings, ghToken: keepToken };
-      saveSettings(true);
+      settings = { ...data.settings, ...settings, ghToken: keepToken };
+      if (!saveSettings(true)) { settings = previousSettings; return false; }
     }
     if (data.analytics && data.analytics.days) {
       // analytics merge — purana + naya
@@ -3620,6 +3702,186 @@ async function bootCloud() {
 }
 
 // ---------------------------------------------------------------------------
+// Additive admin language + Telegram command publishing helpers
+// ---------------------------------------------------------------------------
+function categoryFromInput(value) {
+  const raw = cleanText(value).toLocaleLowerCase();
+  const normalized = raw.replace(/[\s_-]+/g, '');
+  for (const [id, meta] of Object.entries(CATEGORIES)) {
+    if (id === 'trending') continue;
+    if (id.toLocaleLowerCase() === normalized || cleanText(meta.label).toLocaleLowerCase() === raw) return id;
+  }
+  return '';
+}
+function stateFromInput(value) {
+  const raw = cleanText(value).toLocaleLowerCase();
+  const direct = normalizeState(raw.replace(/\s+/g, '-'));
+  if (direct) return direct;
+  const compact = raw.replace(/[^\p{L}\p{N}]+/gu, '');
+  const found = STATES.find(([id, hi, en]) => {
+    const idText = id.toLocaleLowerCase().replace(/[^a-z0-9]+/g, '');
+    return cleanText(hi).toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, '') === compact ||
+      cleanText(en).toLocaleLowerCase().replace(/[^a-z0-9]+/g, '') === compact || idText === compact;
+  });
+  return found ? found[0] : '';
+}
+async function localizeStoryForReaders(title, desc, existing = null) {
+  let adapter = null;
+  let adapterError = null;
+  try { adapter = languageAutomation.loadTranslationAdapter(process.env); }
+  catch (error) { adapterError = error; }
+  const detect = adapter && typeof adapter.detectLanguage === 'function' ? adapter.detectLanguage.bind(adapter) : undefined;
+  const originalLanguage = await languageAutomation.detectOriginalLanguage(`${title}\n${desc}`, { detect });
+  const contentUnchanged = !!(existing && existing.title === title && existing.desc === desc);
+  const previousTranslations = languageAutomation.sanitizeTranslations(existing && existing.translations, originalLanguage);
+  // This Admin flow exposes only the preserved source plus Hindi; never carry forward stale English/Awadhi reader translations.
+  const translations = contentUnchanged && originalLanguage !== 'hi' && previousTranslations.hi
+    ? { hi: previousTranslations.hi } : {};
+  if (originalLanguage !== 'hi' && !translations.hi && adapterError) throw adapterError;
+  const localized = await languageAutomation.ensureTranslations({
+    title, desc, originalLanguage, translations,
+  }, {
+    translate: adapter ? adapter.translate.bind(adapter) : null,
+    requireAll: originalLanguage !== 'hi',
+  });
+  return localized;
+}
+function referencedMediaIds() {
+  const ids = new Set();
+  for (const article of ownNews) {
+    for (const value of [article.image, article.videoUrl]) {
+      const m = String(value || '').match(/^\/media\/([a-f0-9]{32})$/);
+      if (m) ids.add(m[1]);
+    }
+  }
+  return [...ids];
+}
+async function storeTelegramThumbnail(fileId) {
+  const cached = telegramPhotoCache.get(String(fileId));
+  if (cached) return cached;
+  const downloaded = await telegramModule.downloadTelegramPhoto(process.env.TELEGRAM_BOT_TOKEN, fileId, 10 * 1024 * 1024);
+  const stream = Readable.from([downloaded.buffer]);
+  stream.headers = {
+    'content-length': String(downloaded.buffer.length),
+    'content-type': downloaded.contentType || 'application/octet-stream',
+  };
+  const stored = await mediaStore.upload(stream, 'thumbnail', referencedMediaIds());
+  telegramPhotoCache.set(String(fileId), stored.url);
+  return stored.url;
+}
+async function makeOwnStory({ title, desc, category, state, image = undefined, existing = null, telegramUpdateId = '', telegramDraftId = '', videoUrl = '', localized: providedLocalized = null } = {}) {
+  const cleanTitle = cleanText(title || '').slice(0, 200);
+  const cleanDesc = cleanMultiline(desc || '').slice(0, 12000);
+  const cat = categoryFromInput(category || existing && existing.category || '');
+  let st = stateFromInput(state || existing && existing.state || '');
+  if (!cleanTitle || !cleanDesc) throw new Error('TITLE_AND_DESC_REQUIRED');
+  if (!cat) throw new Error('CATEGORY_REQUIRED');
+  if (!st) throw new Error('STATE_REQUIRED');
+  if (cat === 'amethi' || cat === 'lucknow') st = 'uttar-pradesh';
+  const imageWasProvided = image !== undefined;
+  const safeImage = imageWasProvided ? (image ? cleanImageUrl(image) : '') : (existing && existing.image ? cleanImageUrl(existing.image) : '');
+  if (imageWasProvided && image && !safeImage) throw new Error('INVALID_IMAGE');
+  const localized = providedLocalized || await localizeStoryForReaders(cleanTitle, cleanDesc, existing);
+  const sameCategory = existing && cat === existing.category;
+  const categories = sameCategory ? languageAutomation.categoriesOf(existing) : [cat];
+  const id = existing ? existing.id : ('own-' + hashId(cleanTitle + Date.now() + crypto.randomBytes(3).toString('hex')));
+  return {
+    ...(existing || {}),
+    id, title: cleanTitle, desc: cleanDesc,
+    originalLanguage: localized.originalLanguage,
+    translations: localized.translations,
+    readerLanguages: localized.readerLanguages,
+    link: existing && existing.link || '', image: safeImage || null,
+    videoUrl: videoUrl || existing && existing.videoUrl || '',
+    byline: existing && existing.byline || 'News Uddan Team',
+    source: existing && existing.source || 'News Uddan',
+    sourceUrl: existing && existing.sourceUrl || '',
+    state: st,
+    district: existing && existing.district || '',
+    locality: existing && existing.locality || '',
+    categories, category: cat,
+    ts: existing && existing.ts || Date.now(),
+    updatedAt: Date.now(), own: true,
+    ...(telegramUpdateId ? { telegramUpdateId: String(telegramUpdateId).slice(0, 80) } : {}),
+    ...(telegramDraftId ? { telegramDraftId: String(telegramDraftId).slice(0, 80) } : {}),
+  };
+}
+const telegramPhotoCache = new Map();
+async function publishTelegramDraft(draft) {
+  if (!draft || draft.consent !== true) throw new Error('अनुमति: हाँ लिखकर public posting की अनुमति confirm करो।');
+  const category = categoryFromInput(draft.category);
+  const state = stateFromInput(draft.state);
+  if (!category || !state) throw new Error('शीर्षक के साथ राज्य और एक कैटेगरी ज़रूर दो।');
+  if (!draft.title || !draft.body) throw new Error('शीर्षक और पूरी खबर draft में भेजो।');
+  if (draft.draftId || draft.telegramUpdateId) {
+    const prior = ownNews.find((x) => (draft.draftId && x.telegramDraftId === String(draft.draftId)) || (draft.telegramUpdateId && x.telegramUpdateId === String(draft.telegramUpdateId)));
+    if (prior) return { id: prior.id, url: `${SITE_URL}/news/${encodeURIComponent(prior.id)}`, duplicate: true };
+  }
+  const localized = await localizeStoryForReaders(cleanText(draft.title), cleanMultiline(draft.body));
+  let image = '';
+  if (draft.photoFileId) image = await storeTelegramThumbnail(draft.photoFileId);
+  const item = await makeOwnStory({
+    title: draft.title, desc: draft.body, category, state, image,
+    telegramUpdateId: draft.telegramUpdateId, telegramDraftId: draft.draftId, localized,
+  });
+  ownNews.unshift(item);
+  if (!saveOwn()) { ownNews = ownNews.filter((a) => a.id !== item.id); throw new Error('NEWS_SAVE_REFUSED'); }
+  return { id: item.id, url: `${SITE_URL}/news/${encodeURIComponent(item.id)}` };
+}
+async function publishTelegramVideoDraft(draft) {
+  if (process.env.TELEGRAM_VIDEO_COMMAND_ENABLED !== '1') throw new Error('Telegram /video command is disabled until configured.');
+  if (!draft || draft.consent !== true) throw new Error('अनुमति: हाँ लिखकर public posting की अनुमति confirm करो।');
+  if (!draft.photoFileId) throw new Error('Video के लिए thumbnail/photo आवश्यक है।');
+  if (!draft.title || !draft.body || !categoryFromInput(draft.category) || !stateFromInput(draft.state)) throw new Error('शीर्षक, पूरा script, राज्य और एक कैटेगरी भेजो।');
+  if (draft.draftId || draft.telegramUpdateId) {
+    const prior = ownNews.find((x) => (draft.draftId && x.telegramDraftId === String(draft.draftId)) || (draft.telegramUpdateId && x.telegramUpdateId === String(draft.telegramUpdateId)));
+    if (prior) return { id: prior.id, url: `${SITE_URL}/news/${encodeURIComponent(prior.id)}`, published: true, duplicate: true, message: `यह draft पहले ही public हो चुका है: ${SITE_URL}/news/${encodeURIComponent(prior.id)}` };
+  }
+  const localized = await localizeStoryForReaders(cleanText(draft.title), cleanMultiline(draft.body));
+  const image = await storeTelegramThumbnail(draft.photoFileId);
+  const mediaId = String(image).match(/^\/media\/([a-f0-9]{32})$/);
+  if (!mediaId) throw new Error('Thumbnail persistent storage पर नहीं मिली।');
+  const thumbnailPath = await mediaStore.storedFile(mediaId[1], 'thumbnail');
+  if (!thumbnailPath) throw new Error('Thumbnail persistent storage पर उपलब्ध नहीं है।');
+  const video = await onDemandVideo.buildCaptionVideo({
+    title: localized.translations.hi && localized.translations.hi.title || draft.title,
+    desc: localized.translations.hi && localized.translations.hi.desc || draft.body,
+    thumbnailPath, mediaStore, referencedIds: referencedMediaIds(), env: process.env,
+  });
+  const item = await makeOwnStory({
+    title: draft.title, desc: draft.body, category: draft.category, state: draft.state,
+    image, videoUrl: video.url, telegramUpdateId: draft.telegramUpdateId, telegramDraftId: draft.draftId, localized,
+  });
+  ownNews.unshift(item);
+  if (!saveOwn()) { ownNews = ownNews.filter((a) => a.id !== item.id); throw new Error('NEWS_SAVE_REFUSED'); }
+  return { id: item.id, url: `${SITE_URL}/news/${encodeURIComponent(item.id)}`, published: true, message: `Caption-only video aur khabar public ho gayi: ${SITE_URL}/news/${encodeURIComponent(item.id)}` };
+}
+function loadTelegramDrafts() {
+  const saved = privateData.loadJsonRecover(TELEGRAM_DRAFTS_FILE, null, {
+    backupDir: PRIVATE_BACKUP_DIR, label: 'telegram-drafts',
+    validate: (x) => !!x && typeof x === 'object' && !Array.isArray(x) && x.chats && typeof x.chats === 'object' && !Array.isArray(x.chats),
+  });
+  if (saved) return saved;
+  if (fs.existsSync(TELEGRAM_DRAFTS_FILE)) throw new Error('TELEGRAM_DRAFT_STORE_UNREADABLE');
+  return { chats: {} };
+}
+function saveTelegramDrafts(value) {
+  try {
+    privateData.atomicWriteJson(TELEGRAM_DRAFTS_FILE, value, {
+      backupDir: PRIVATE_BACKUP_DIR, label: 'telegram-drafts', keep: 8,
+    });
+    return true;
+  } catch (error) {
+    console.error('[telegram] private draft write failed:', String(error && error.message || error).slice(0, 120));
+    return false;
+  }
+}
+const telegramGateway = new telegramModule.TelegramCommandGateway({
+  env: process.env, onPublish: publishTelegramDraft, onVideo: publishTelegramVideoDraft,
+  draftStore: { load: loadTelegramDrafts, save: saveTelegramDrafts },
+});
+
+// ---------------------------------------------------------------------------
 // HTTP server
 // ---------------------------------------------------------------------------
 const MIME = {
@@ -3634,6 +3896,15 @@ const server = http.createServer(async (req, res) => {
   const p = url.pathname;
 
   try {
+    if (p === '/telegram/webhook') {
+      if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'POST_REQUIRED' });
+      if (!TELEGRAM_ENABLED || !telegramGateway.enabled()) return sendJson(res, 503, { ok: false, error: 'TELEGRAM_NOT_CONFIGURED' });
+      let update;
+      try { update = JSON.parse(await readBody(req, 256 * 1024)); }
+      catch { return sendJson(res, 400, { ok: false, error: 'INVALID_UPDATE' }); }
+      const result = await telegramGateway.handle(update, req.headers['x-telegram-bot-api-secret-token']);
+      return sendJson(res, result.status, result.body);
+    }
     // ---------- APIs ----------
     if (p === '/api/news') { trackView(req, p); return sendJson(res, 200, listResponse(url.searchParams)); }
     if (p === '/api/meta') {
@@ -3674,54 +3945,50 @@ const server = http.createServer(async (req, res) => {
       try {
         const title = cleanText(input.title || '').slice(0, 200);
         const desc = cleanMultiline(input.desc || input.body || '').slice(0, 12000);
-        if (!title || !desc) return sendJson(res, 422, { ok: false, error: 'TITLE_AND_DESC_REQUIRED' });
-        const rawCategories = Array.isArray(input.categories) ? input.categories : [input.category || 'top'];
-        const categories = [...new Set(rawCategories.map((x) => languageAutomation.cleanSlug(x)).filter((x) => CATEGORIES[x]))];
-        if (!categories.length || categories.length > 5) return sendJson(res, 422, { ok: false, error: 'INVALID_CATEGORIES' });
-        let state = normalizeState(input.state || '');
-        let district = cleanText(input.district || '').slice(0, 80);
-        if (categories.includes('amethi')) { state = 'uttar-pradesh'; district = 'Amethi'; }
-        if (categories.includes('lucknow') && !state) { state = 'uttar-pradesh'; district = district || 'Lucknow'; }
-        if (categories.includes('rajya') && !state) return sendJson(res, 422, { ok: false, error: 'STATE_REQUIRED' });
-        if (categories.includes('krishi') && (!cleanHttpUrl(input.sourceUrl || '') || input.sourceChecked !== true)) return sendJson(res, 422, { ok: false, error: 'VERIFIED_SOURCE_REQUIRED' });
-        const sourceLanguage = languageAutomation.resolveOriginalLanguage({ state, district, locality: input.locality, sourceLanguage: input.sourceLanguage });
+        const category = categoryFromInput(input.category || (Array.isArray(input.categories) ? input.categories[0] : ''));
+        const state = stateFromInput(input.state || '');
         const rawImage = String(input.image || '').trim();
         const image = rawImage ? cleanImageUrl(rawImage) : '';
+        if (!title || !desc) return sendJson(res, 422, { ok: false, error: 'TITLE_AND_DESC_REQUIRED' });
+        if (!category) return sendJson(res, 422, { ok: false, error: 'CATEGORY_REQUIRED' });
+        if (!state) return sendJson(res, 422, { ok: false, error: 'STATE_REQUIRED' });
         if (rawImage && !image) return sendJson(res, 422, { ok: false, error: 'INVALID_IMAGE' });
-        const rawSourceUrl = String(input.sourceUrl || '').trim();
-        const sourceUrl = rawSourceUrl ? cleanHttpUrl(rawSourceUrl) : '';
-        if (rawSourceUrl && !sourceUrl) return sendJson(res, 422, { ok: false, error: 'INVALID_SOURCE_URL' });
-        const seed = {
-          title, desc, originalLanguage: sourceLanguage,
-          translations: languageAutomation.sanitizeTranslations(input.translations, sourceLanguage),
-        };
-        const translate = languageAutomation.loadTranslator(process.env);
-        const localized = await languageAutomation.ensureTranslations(seed, {
-          translate, requireAll: true, awadhiRequested: input.awadhiRequested === true,
-        });
-        const ts = Date.now();
-        const id = 'own-' + hashId(title + ts);
-        const byline = BYLINES.includes(input.byline) ? input.byline : 'News Uddan Team';
-        const item = {
-          id, title, desc, originalLanguage: sourceLanguage,
-          translations: localized.translations, readerLanguages: localized.readerLanguages,
-          categories, category: categories[0],
-          link: cleanHttpUrl(input.link || ''), image: image || null,
-          videoUrl: cleanVideoUrl(input.videoUrl || ''), byline, sourceUrl,
-          state, district, locality: cleanText(input.locality || '').slice(0, 100),
-          source: cleanText(input.source || 'News Uddan').slice(0, 60), ts, own: true,
-        };
+        const videoUrl = input.videoUrl ? cleanVideoUrl(input.videoUrl) : '';
+        if (input.videoUrl && !videoUrl) return sendJson(res, 422, { ok: false, error: 'INVALID_VIDEO' });
+        const localized = await localizeStoryForReaders(title, desc);
+        const item = await makeOwnStory({ title, desc, category, state, image, videoUrl, localized });
         ownNews.unshift(item);
-        saveOwn();
-        if (input.pin === true) { settings.pinnedId = id; saveSettings(); }
-        return sendJson(res, 201, { ok: true, id, categories, readerLanguages: localized.readerLanguages, pinned: input.pin === true });
+        if (!saveOwn()) { ownNews = ownNews.filter((a) => a.id !== item.id); throw new Error('NEWS_SAVE_REFUSED'); }
+        let pinned = false;
+        let warning;
+        if (input.pin === true) {
+          const previousPinnedId = settings.pinnedId;
+          settings.pinnedId = item.id;
+          if (saveSettings()) pinned = true;
+          else { settings.pinnedId = previousPinnedId; warning = 'PIN_SAVE_REFUSED'; }
+        }
+        return sendJson(res, 201, { ok: true, id: item.id, category: item.category, state: item.state, readerLanguages: item.readerLanguages, pinned, ...(warning ? { warning } : {}) });
       } catch (error) {
-        const safe = new Set(['SOURCE_LANGUAGE_REQUIRED','ENGLISH_IS_READER_TRANSLATION_ONLY','INVALID_ORIGINAL_LANGUAGE','TRANSLATION_PROVIDER_NOT_CONFIGURED','TRANSLATION_PROVIDER_NOT_READY','TRANSLATIONS_NOT_READY']);
         const code = String(error && error.message || '');
-        const publicError = safe.has(code) ? code : 'NEWS_NOT_PUBLISHED';
+        const safe = new Set(['TRANSLATION_PROVIDER_NOT_CONFIGURED','TRANSLATION_PROVIDER_NOT_READY','TRANSLATIONS_NOT_READY','LANGUAGE_DETECTION_REQUIRED','INVALID_ORIGINAL_LANGUAGE']);
+        const publicError = safe.has(code) ? code : /STATE_REQUIRED|CATEGORY_REQUIRED|TITLE_AND_DESC/.test(code) ? code : 'NEWS_NOT_PUBLISHED';
         console.error('[auto-publish] rejected:', publicError);
         return sendJson(res, 422, { ok: false, error: publicError });
       }
+    }
+    if (p === '/api/admin/readiness') {
+      if (!isAdmin(req)) return sendJson(res, 401, { ok: false, error: 'Admin login required' });
+      let translationReady = false;
+      try { translationReady = !!languageAutomation.loadTranslationAdapter(process.env); } catch {}
+      return sendJson(res, 200, {
+        storage: await mediaStore.status(),
+        dataWriteSafe: ownNewsSafeToWrite && settingsSafeToWrite && analyticsSafeToWrite,
+        settingsWriteSafe: settingsSafeToWrite,
+        translationEnabled: AUTO_TRANSLATION_ENABLED,
+        translationReady,
+        telegramConfigured: telegramGateway.enabled(),
+        onDemandVideo: await onDemandVideo.verifyPrerequisites({ mediaStore, env: process.env }),
+      });
     }
     if (p === '/api/admin/media') {
       if (!isAdmin(req)) return sendJson(res, 401, { ok: false, error: 'Admin login required' });
@@ -3762,7 +4029,8 @@ const server = http.createServer(async (req, res) => {
       return sendHtml(res, adminLoginPage());
     }
     if (p === '/admin/logout') {
-      res.setHeader('Set-Cookie', 'uddan_admin=; Path=/; Max-Age=0');
+      const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+      res.setHeader('Set-Cookie', `uddan_admin=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}`);
       res.writeHead(302, { Location: '/admin' });
       return res.end();
     }
@@ -3786,7 +4054,7 @@ const server = http.createServer(async (req, res) => {
       if (p === '/admin/auto') {
         const list = autoToday();
         return sendJson(res, 200, {
-          auto: settings.autoNews !== '0',
+          auto: AUTO_NEWS_ENABLED && settings.autoNews !== '0',
           publishedToday: list.filter((x) => x.published).length,
           total: list.length,
           slots: list,
@@ -3815,8 +4083,9 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       if (p === '/admin/backup') {
-        // saara data ek JSON file me download
-        const dump = { at: Date.now(), ownNews, settings, analytics };
+        if (!ownNewsSafeToWrite || !settingsSafeToWrite || !analyticsSafeToWrite) return sendJson(res, 503, { ok:false, error:'BACKUP_REFUSED_UNREADABLE_DATA' });
+        // Full manual export is only allowed when all primary JSON stores are healthy.
+        const dump = { at: Date.now(), ownNews, settings: { ...settings, ghToken: '' }, analytics };
         res.writeHead(200, {
           'Content-Type': 'application/json; charset=utf-8',
           'Content-Disposition': 'attachment; filename="news-uddan-backup.json"',
@@ -3828,16 +4097,41 @@ const server = http.createServer(async (req, res) => {
         try {
           const f = parseForm(await readBody(req));
           const data = JSON.parse(f.backupJson || '{}');
-          if (Array.isArray(data.ownNews)) { ownNews = data.ownNews; saveOwn(); }
-          if (data.settings && typeof data.settings === 'object') {
-            settings = { ...settings, ...data.settings };
-            saveSettings();
+          if (Array.isArray(data.ownNews) && !ownNewsSafeToWrite) throw new Error('NEWS_SAVE_REFUSED');
+          if (data.settings && typeof data.settings === 'object' && !Array.isArray(data.settings) && !settingsSafeToWrite) throw new Error('SETTINGS_SAVE_REFUSED');
+          if (data.analytics && typeof data.analytics === 'object' && data.analytics.days && typeof data.analytics.days === 'object' && !Array.isArray(data.analytics.days) && !analyticsSafeToWrite) throw new Error('ANALYTICS_SAVE_REFUSED');
+          if (Array.isArray(data.ownNews)) {
+            const previous = ownNews;
+            const merged = privateData.mergeNewsById(ownNews, data.ownNews);
+            ownNews = merged.items;
+            if (!saveOwn()) { ownNews = previous; throw new Error('NEWS_SAVE_REFUSED'); }
           }
-          if (data.analytics && data.analytics.days) { analytics = data.analytics; saveJson(ANALYTICS_FILE, analytics); }
+          if (data.settings && typeof data.settings === 'object' && !Array.isArray(data.settings)) {
+            const previousSettings = settings;
+            const keepToken = settings.ghToken;
+            settings = privateData.mergeSettingsDefaults(data.settings, settings, []);
+            settings.ghToken = keepToken;
+            if (!saveSettings()) { settings = previousSettings; throw new Error('SETTINGS_SAVE_REFUSED'); }
+          }
+          if (data.analytics && typeof data.analytics === 'object' && data.analytics.days && typeof data.analytics.days === 'object' && !Array.isArray(data.analytics.days)) {
+            const previousAnalytics = analytics;
+            const restoredAnalytics = JSON.parse(JSON.stringify(analytics));
+            for (const day of Object.keys(data.analytics.days)) {
+              if (!restoredAnalytics.days[day]) { restoredAnalytics.days[day] = data.analytics.days[day]; continue; }
+              const cur = restoredAnalytics.days[day], old = data.analytics.days[day];
+              cur.views = Math.max(cur.views || 0, old.views || 0);
+              for (const key of ['visitors','paths','refs','articles']) Object.assign(cur[key] || (cur[key] = {}), old[key] || {});
+            }
+            restoredAnalytics.totalViews = Math.max(restoredAnalytics.totalViews || 0, data.analytics.totalViews || 0);
+            analytics = restoredAnalytics;
+            if (!saveJson(ANALYTICS_FILE, analytics)) { analytics = previousAnalytics; throw new Error('ANALYTICS_SAVE_REFUSED'); }
+          }
           res.writeHead(302, { Location: '/admin?ok=restore' });
           return res.end();
         } catch (e) {
-          res.writeHead(302, { Location: '/admin?err=restore' });
+          const code = String(e && e.message || '');
+          const err = code === 'SETTINGS_SAVE_REFUSED' ? 'settings' : code === 'NEWS_SAVE_REFUSED' ? 'save' : code === 'ANALYTICS_SAVE_REFUSED' ? 'analytics' : 'restore';
+          res.writeHead(302, { Location: '/admin?err=' + err });
           return res.end();
         }
       }
@@ -3850,92 +4144,70 @@ const server = http.createServer(async (req, res) => {
         const f = parseForm(await readBody(req));
         const title = cleanText(f.title || '').slice(0, 200);
         const desc = cleanMultiline(f.desc || '').slice(0, 12000);
-        const category = CATEGORIES[f.category] ? f.category : 'top';
-        const category2 = CATEGORIES[f.category2] ? f.category2 : '';
-        const categories = [...new Set([category, category2].filter(Boolean))];
-        const titleHi = cleanText(f.titleHi || '').slice(0, 200);
-        const descHi = cleanMultiline(f.descHi || '').slice(0, 12000);
-        const titleEn = cleanText(f.titleEn || '').slice(0, 200);
-        const descEn = cleanMultiline(f.descEn || '').slice(0, 12000);
-        const titleAw = cleanText(f.titleAw || '').slice(0, 200);
-        const descAw = cleanMultiline(f.descAw || '').slice(0, 12000);
-        let state = normalizeState(f.state || '');
-        let district = cleanText(f.district || '').slice(0, 80);
-        const locality = cleanText(f.locality || '').slice(0, 100);
-        if (categories.includes('amethi')) { state = 'uttar-pradesh'; district = 'Amethi'; }
-        if (categories.includes('lucknow') && !state) { state = 'uttar-pradesh'; district = district || 'Lucknow'; }
-        const sourceUrl = cleanHttpUrl(f.sourceUrl || '');
-        const image = cleanImageUrl(f.image || '');
-        const videoUrl = cleanVideoUrl(f.videoUrl || '');
+        const category = categoryFromInput(f.category);
+        const state = stateFromInput(f.state);
+        const image = String(f.image || '').trim();
         if (!title || !desc) { res.writeHead(302, { Location: '/admin?err=missing' }); return res.end(); }
-        if (f.sourceUrl && !sourceUrl) { res.writeHead(302, { Location: '/admin?err=source' }); return res.end(); }
-        if (f.image && !image) { res.writeHead(302, { Location: '/admin?err=image' }); return res.end(); }
-        if (f.videoUrl && !videoUrl) { res.writeHead(302, { Location: '/admin?err=video' }); return res.end(); }
-        if ((titleHi && !descHi) || (!titleHi && descHi) || (titleEn && !descEn) || (!titleEn && descEn) || (titleAw && !descAw) || (!titleAw && descAw)) {
-          res.writeHead(302, { Location: '/admin?err=translations' }); return res.end();
-        }
-        if (categories.includes('rajya') && !state) { res.writeHead(302, { Location: '/admin?err=state' }); return res.end(); }
-        if (categories.includes('krishi') && (!sourceUrl || f.sourceChecked !== '1')) {
-          res.writeHead(302, { Location: '/admin?err=krishi' }); return res.end();
-        }
-        let originalLanguage;
-        try { originalLanguage = languageAutomation.resolveOriginalLanguage({ state, district, locality, sourceLanguage: f.sourceLanguage || '' }); }
-        catch { res.writeHead(302, { Location: '/admin?err=language' }); return res.end(); }
-        const awadhiRequested = f.awadhiRequested === '1';
-        const translations = {};
-        if (originalLanguage !== 'hi' && titleHi && descHi) translations.hi = { title: titleHi, desc: descHi };
-        if (titleEn && descEn) translations.en = { title: titleEn, desc: descEn };
-        if (awadhiRequested && titleAw && descAw) translations.aw = { title: titleAw, desc: descAw };
-        let localized = { title, desc, originalLanguage, translations };
+        if (!category) { res.writeHead(302, { Location: '/admin?err=category' }); return res.end(); }
+        if (!state) { res.writeHead(302, { Location: '/admin?err=state' }); return res.end(); }
+        if (image && !cleanImageUrl(image)) { res.writeHead(302, { Location: '/admin?err=image' }); return res.end(); }
         try {
-          const translator = languageAutomation.loadTranslator(process.env);
-          localized = await languageAutomation.ensureTranslations(localized, {
-            translate: translator,
-            requireAll: AUTO_TRANSLATION_ENABLED || awadhiRequested,
-            awadhiRequested,
-          });
-        } catch {
-          res.writeHead(302, { Location: '/admin?err=translations' }); return res.end();
+          const localized = await localizeStoryForReaders(title, desc);
+          const item = await makeOwnStory({ title, desc, category, state, image, localized });
+          ownNews.unshift(item);
+          if (!saveOwn()) { ownNews = ownNews.filter((a) => a.id !== item.id); throw new Error('NEWS_SAVE_REFUSED'); }
+          res.writeHead(302, { Location: '/admin?ok=1' });
+          return res.end();
+        } catch (error) {
+          const code = String(error && error.message || '');
+          const err = /TRANSLATION|LANGUAGE|SOURCE_TEXT/.test(code) ? 'translations' : /IMAGE/.test(code) ? 'image' : /NEWS_SAVE_REFUSED/.test(code) ? 'save' : 'missing';
+          res.writeHead(302, { Location: '/admin?err=' + err });
+          return res.end();
         }
-        const ts = Date.now();
-        const byline = BYLINES.includes(f.byline) ? f.byline : 'News Uddan Team';
-        ownNews.unshift({
-          id: 'own-' + hashId(title + ts),
-          title, desc, originalLanguage,
-          link: cleanHttpUrl(f.link || ''),
-          image: image || null,
-          videoUrl: videoUrl || '',
-          byline,
-          sourceUrl,
-          state,
-          district,
-          locality,
-          translations: localized.translations,
-          readerLanguages: localized.readerLanguages,
-          source: cleanText(f.source || 'News Uddan').slice(0, 60),
-          categories, category,
-          ts, own: true,
-        });
-        saveOwn();
-        res.writeHead(302, { Location: '/admin?ok=1' });
-        return res.end();
+      }
+      if (p === '/admin/edit' && req.method === 'POST') {
+        const f = parseForm(await readBody(req));
+        const index = ownNews.findIndex((a) => String(a.id) === String(f.id || ''));
+        if (index < 0) { res.writeHead(302, { Location: '/admin?err=edit-missing' }); return res.end(); }
+        const existing = ownNews[index];
+        const title = cleanText(f.title || '').slice(0, 200);
+        const desc = cleanMultiline(f.desc || '').slice(0, 12000);
+        const category = categoryFromInput(f.category || existing.category);
+        const state = stateFromInput(f.state || existing.state);
+        const image = String(f.image == null ? (existing.image || '') : f.image).trim();
+        if (!title || !desc) { res.writeHead(302, { Location: '/admin?edit=' + encodeURIComponent(existing.id) + '&err=missing#storyForm' }); return res.end(); }
+        if (!category || !state) { res.writeHead(302, { Location: '/admin?edit=' + encodeURIComponent(existing.id) + '&err=state#storyForm' }); return res.end(); }
+        if (image && !cleanImageUrl(image)) { res.writeHead(302, { Location: '/admin?edit=' + encodeURIComponent(existing.id) + '&err=image#storyForm' }); return res.end(); }
+        try {
+          const localized = await localizeStoryForReaders(title, desc, existing);
+          const updated = await makeOwnStory({ title, desc, category, state, image, existing, localized });
+          ownNews[index] = updated;
+          if (!saveOwn()) { ownNews[index] = existing; throw new Error('NEWS_SAVE_REFUSED'); }
+          res.writeHead(302, { Location: '/admin?ok=1' });
+          return res.end();
+        } catch (error) {
+          const code = String(error && error.message || '');
+          const err = /TRANSLATION|LANGUAGE|SOURCE_TEXT/.test(code) ? 'translations' : /IMAGE/.test(code) ? 'image' : /NEWS_SAVE_REFUSED/.test(code) ? 'save' : 'missing';
+          res.writeHead(302, { Location: '/admin?edit=' + encodeURIComponent(existing.id) + '&err=' + err + '#storyForm' });
+          return res.end();
+        }
       }
       if (p === '/admin/pin' && req.method === 'POST') {
         const f = parseForm(await readBody(req));
+        const previousPinnedId = settings.pinnedId;
         settings.pinnedId = (settings.pinnedId === f.id) ? '' : (f.id || '');
-        saveSettings();
+        if (!saveSettings()) { settings.pinnedId = previousPinnedId; res.writeHead(302, { Location: '/admin?err=settings' }); return res.end(); }
         res.writeHead(302, { Location: '/admin?ok=1' });
         return res.end();
       }
       if (p === '/admin/delete' && req.method === 'POST') {
-        const f = parseForm(await readBody(req));
-        ownNews = ownNews.filter((a) => a.id !== f.id);
-        saveOwn();
-        res.writeHead(302, { Location: '/admin?ok=1' });
+        // Article deletion is deliberately disabled; use the explicit edit flow instead.
+        res.writeHead(302, { Location: '/admin?err=delete-disabled' });
         return res.end();
       }
       if (p === '/admin/ads' && req.method === 'POST') {
         const f = parseForm(await readBody(req));
+        const previousSettings = { ...settings };
         settings.adsenseHead = f.adsenseHead || '';
         settings.adsenseClient = (f.adsenseClient || '').trim();
         settings.adTop2 = f.adTop2 || '';
@@ -3943,23 +4215,23 @@ const server = http.createServer(async (req, res) => {
         settings.adBottom = f.adBottom || '';
         settings.houseAd = f.houseAd || '';
         settings.adsTxt = f.adsTxt || '';
-        if (f.autoNews === '0' || f.autoNews === '1') settings.autoNews = f.autoNews;
+        settings.autoNews = AUTO_NEWS_ENABLED && f.autoNews === '1' ? '1' : '0';
         settings.hideExternal = f.hideExternal === '0' ? '0' : '1';
         settings.tgUser = (f.tgUser || '').replace(/^@/, '').replace(/[^A-Za-z0-9_]/g, '');
         settings.tgPhone = (f.tgPhone || '').replace(/[^0-9]/g, '');
         settings.tgChannel = (f.tgChannel || '').trim();
-        settings.ghToken = (f.ghToken || '').trim();
+        // GitHub credentials are Environment-only; never accept a token through the Admin form.
         settings.ghRepo = (f.ghRepo || '').trim().replace(/^https?:\/\/github\.com\//, '').replace(/\.git$/, '');
         settings.ghPath = (f.ghPath || 'data/own-news.json').trim().replace(/^\/+/, '');
         settings.autoBackup = f.autoBackup === '0' ? '0' : '1';
         settings.adTop = f.adTop || '';
         settings.adInArticle = f.adInArticle || '';
         settings.adSidebar = f.adSidebar || '';
-        saveSettings();
+        if (!saveSettings()) { settings = previousSettings; res.writeHead(302, { Location: '/admin?err=settings' }); return res.end(); }
         res.writeHead(302, { Location: '/admin?ok=1' });
         return res.end();
       }
-      return sendHtml(res, adminPage());
+      return sendHtml(res, adminPage(url.searchParams.get('edit') || ''));
     }
 
     // ---------- og image ----------
@@ -4461,9 +4733,14 @@ ${settings.adsenseHead || ''}
 ensureDir();
 loadFromDisk();
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`\n  ⚡ NEWS UDDAN v2 live → http://0.0.0.0:${PORT}`);
+  const listenPort = server.address() && server.address().port || PORT;
+  console.log(`\n  ⚡ NEWS UDDAN v2 live → http://0.0.0.0:${listenPort}`);
   console.log(`  📰 ${allArticles().length} articles | admin: /admin (ADMIN_PASS ${ADMIN_PASS ? 'configured' : 'MISSING; login disabled'})`);
   console.log(`  🔄 refresh har ${REFRESH_MS / 60000} min\n`);
+  if (process.env.NEWS_UDDAN_TEST_MODE === '1') {
+    console.log('[test] offline mode: RSS fetch, scheduled publishing and background workers are disabled');
+    return;
+  }
   // pehle GitHub se data wapas laao (redeploy ke baad khabren na khoyein)
   // pehle GitHub se data wapas laao, phir desk khabren, phir feeds
   bootCloud()

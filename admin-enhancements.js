@@ -1,0 +1,59 @@
+'use strict';
+
+function renderStoryForm({ article = null, categories = {}, states = [], esc = (x) => String(x) } = {}) {
+  const editing = !!article;
+  const selectedCategory = String(article && article.category || '');
+  const selectedState = String(article && article.state || '');
+  const title = esc(article && article.title || '');
+  const desc = esc(article && article.desc || '');
+  const image = esc(article && article.image || '');
+  const id = esc(article && article.id || '');
+  const categoryRows = Object.entries(categories)
+    .filter(([key]) => key !== 'trending' || (editing && selectedCategory === 'trending'));
+  const categoryOptions = [`<option value="">कैटेगरी चुनें</option>`, ...categoryRows
+    .map(([key, value]) => `<option value="${esc(key)}"${key === selectedCategory ? ' selected' : ''}>${esc(value.label)}</option>`)]
+    .join('');
+  const stateOptions = [`<option value="">राज्य चुनें</option>`, ...states.map(([key, hi, en]) =>
+    `<option value="${esc(key)}"${key === selectedState ? ' selected' : ''}>${esc(hi)} / ${esc(en)}</option>`
+  )].join('');
+  const preview = image
+    ? `<img src="${esc(image.startsWith('/media/') ? image : `/imgproxy?u=${encodeURIComponent(image)}`)}" alt="मौजूदा thumbnail" style="max-width:220px;max-height:130px;border-radius:8px;object-fit:cover">`
+    : '<span style="color:#6b7280">अभी thumbnail नहीं लगी</span>';
+
+  return `
+  <div class="card" id="storyForm">
+    <h2><span class="b"></span>${editing ? 'खबर संपादित करें' : 'नई खबर डालें'}</h2>
+    <form method="POST" action="${editing ? '/admin/edit' : '/admin/add'}" id="storyEditorForm">
+      ${editing ? `<input type="hidden" name="id" value="${id}">` : ''}
+      <div class="f"><label>हेडलाइन (शीर्षक) *</label>
+        <input name="title" required value="${title}" maxlength="200" placeholder="खबर का शीर्षक"></div>
+      <div class="grid">
+        <div class="f"><label>कैटेगरी *</label>
+          <select name="category" required>${categoryOptions}</select></div>
+        <div class="f"><label>राज्य *</label>
+          <select name="state" required>${stateOptions}</select></div>
+      </div>
+      <input type="hidden" name="source" value="News Uddan">
+      <input type="hidden" name="byline" value="News Uddan Team">
+      <div class="f"><label>खबर का विवरण *</label>
+        <textarea name="desc" required rows="14" maxlength="12000" style="min-height:280px;font-size:14.5px;line-height:1.7" placeholder="पूरी खबर अपने शब्दों में लिखें; पैराग्राफ के बीच एक खाली लाइन रखें।">${desc}</textarea>
+        <div class="hint">मूल खबर जस की तस सुरक्षित रहेगी। भाषा अपने-आप पहचानी जाएगी; हिंदी पाठक-अनुवाद तभी बनेगा जब सुरक्षित translation provider configure हो। Romanized Hindi को provider के बिना सही पहचानना संभव नहीं हो सकता।</div></div>
+      <div class="f">
+        <label>खबर की thumbnail — अपने device से फोटो चुनें</label>
+        <input id="storyThumbFile" type="file" accept="image/jpeg,image/png,image/webp">
+        <input id="articleImage" name="image" type="hidden" value="${image}">
+        <div id="mediaStatus" class="media-status" role="status">Storage status जाँचा जा रहा है…</div>
+        <div id="thumbPreview" style="margin-top:8px">${preview}</div>
+        <button id="removeThumbButton" class="mini" type="button" style="margin-top:8px;${image ? '' : 'display:none'}">इस खबर से thumbnail हटाएँ</button>
+        <div class="hint">PNG/JPEG/WebP; अधिकतम 10 MB। चुनी हुई फोटो submit करते समय इसी खबर के साथ upload होगी। Storage बंद हो तो फोटो upload नहीं होगी—बिना verified storage के सेटिंग न बदलें।</div>
+      </div>
+      <div class="hint" style="background:#fff8e6;border:1px solid #ffe0a3;color:#8a5a00;padding:9px 12px;border-radius:8px;margin-bottom:14px">
+        बायलाइन अपने-आप <b>News Uddan Team</b> रहेगी। कृषि/सरकारी योजना के लिए अलग URL, video URL, संदर्भ link या अलग thumbnail panel इस form में नहीं है।
+      </div>
+      <button id="storySubmitButton" class="btn p" type="submit">${editing ? '✓ बदलाव सुरक्षित करें' : '✓ खबर पब्लिश करें'}</button>
+      ${editing ? '<a class="mini" href="/admin" style="margin-left:8px">रद्द करें</a>' : ''}
+    </form>
+  </div>`;
+}
+
+module.exports = { renderStoryForm };
