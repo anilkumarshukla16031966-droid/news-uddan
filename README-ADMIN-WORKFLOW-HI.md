@@ -91,6 +91,8 @@ Missing settings के लिए defaults:
 - Adsterra 320×50: key `6113e08ddc31971da8db8ff4456347ae`, script URL `https://bauval.org/22/6113e08ddc31971da8db8ff4456347ae`
 - Telegram contact username `UddanAad`, number `919628735293`
 
+Sidebar के लिए dedicated 250×250/300×250 unit देना बेहतर है। अगर वह blank हो या declared width 320px से ज्यादा हो, तो compatible `adMiddle` (default 320×50) fallback होगा; 728×90 `adTop` banner side column में squeeze नहीं होगा। Mobile width पर sidebar feed के नीचे stack होता है।
+
 Saved custom values win; intentional blank values stay blank. AdSense units page में सीधे render होते हैं—उन्हें दूसरे page के iframe में रखने से बचाया गया है। Adsterra के `atOptions` snippets और अन्य arbitrary scripts per-slot sandboxed iframe में रहते हैं, ताकि slots अलग रहें। इससे code placement सही होता है, पर account approval/serving की गारंटी नहीं। केवल अपने provider से मिला trusted ad code डालें; AdSense unit code public page पर execute होगा। QA में किसी external ad script को fetch या execute नहीं किया गया। `ads.txt` के लिए AdSense default record दिया है; अपना exact seller record account dashboard से verify करें; Adsterra/अन्य network entries अलग हो सकती हैं। Ad serving, revenue या network-policy compliance verify नहीं हुई है।
 
 ## Private GitHub backup

@@ -105,6 +105,9 @@ test('Admin authentication and readiness report fail-closed translation plus ver
   assert.equal(body.settingsWriteSafe, true);
   assert.equal(body.telegramConfigured, false);
   assert.equal(body.ads.placementConfigured, true);
+  assert.equal(body.ads.sidebarConfigured, false);
+  assert.equal(body.ads.sidebarSource, 'adMiddle');
+  assert.equal(body.ads.sidebarWidth, 320);
   assert.equal(body.ads.adsTxtConfigured, true);
   assert.equal(body.ads.deliveryVerified, false);
   assert.equal(body.storage.enabled, true);
@@ -151,6 +154,21 @@ test('Wire news keeps available RSS thumbnails, and stories without photos show 
   assert.match(homeScript, /ph-brand/);
   assert.match(homeHtml, /\.hero \.veil\{[^}]*z-index:2/);
   assert.match(homeHtml, /\.hero \.body\{[^}]*z-index:3/);
+});
+
+test('Sidebar uses its dedicated code or the 320x50 fallback, never the 728x90 top banner', async () => {
+  const html = await (await fetch(`${baseUrl}/`)).text();
+  const slotStart = html.indexOf('<div class="adbox ad-sidebar"');
+  assert.notEqual(slotStart, -1);
+  const frameStart = html.indexOf('<iframe ', slotStart);
+  assert.notEqual(frameStart, -1);
+  const frameEnd = html.indexOf('</iframe>', frameStart) + '</iframe>'.length;
+  const sidebarFrame = html.slice(frameStart, frameEnd);
+  assert.ok(sidebarFrame.includes('6113e08ddc31971da8db8ff4456347ae'));
+  assert.ok(sidebarFrame.includes('width:min(100%,320px)'));
+  assert.ok(sidebarFrame.includes('height:50px'));
+  assert.ok(!sidebarFrame.includes('ae82a1257fa19f260bb8263cc478dd95'));
+  assert.match(html, /\.adbox\.ad-sidebar\{[^}]*padding-left:0[^}]*padding-right:0/);
 });
 
 test('Telegram webhook is wired but refuses requests until credentials and allowlist are configured', async () => {
@@ -201,15 +219,44 @@ test('Admin settings save persists explicit overrides and intentional blanks', a
   assert.equal(saved.autoNews, '0');
 
   const googleUnit = '<ins class="adsbygoogle" style="display:block" data-ad-client="ca-pub-test" data-ad-slot="1234567890"></ins><script>(adsbygoogle = window.adsbygoogle || []).push({});</script>';
+  const sidebarUnit = '<script>atOptions = {\'key\':\'test-side\',\'format\':\'iframe\',\'height\':250,\'width\':300,\'params\':{}};</script><script src="https://ads.example/sidebar.js"></script>';
   const googleSave = await adminFetch('/admin/ads', {
     method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: form({ adTop: googleUnit, adsenseClient: 'ca-pub-test', adsTxt: 'google.com, pub-test, DIRECT, f08c47fec0942fa0' }),
+    body: form({ adTop: googleUnit, adSidebar: sidebarUnit, adsenseClient: 'ca-pub-test', adsTxt: 'google.com, pub-test, DIRECT, f08c47fec0942fa0' }),
   });
   assert.equal(googleSave.headers.get('location'), '/admin?ok=1');
   const articleHtml = await (await fetch(`${baseUrl}/news/own-sentinel`)).text();
   assert.ok(articleHtml.includes('<div class="adbox ad-top"><div class="lbl">विज्ञापन</div><ins class="adsbygoogle"'));
   assert.ok(articleHtml.includes('(adsbygoogle = window.adsbygoogle || []).push({});'));
   assert.ok(!articleHtml.includes('iframe srcdoc='));
+
+  const homeAfterAdSave = await (await fetch(`${baseUrl}/`)).text();
+  const sidebarStart = homeAfterAdSave.indexOf('<div class="adbox ad-sidebar"');
+  const frameStart = homeAfterAdSave.indexOf('<iframe ', sidebarStart);
+  const frameEnd = homeAfterAdSave.indexOf('</iframe>', frameStart) + '</iframe>'.length;
+  const sidebarFrame = homeAfterAdSave.slice(frameStart, frameEnd);
+  assert.ok(sidebarFrame.includes('test-side'));
+  assert.ok(sidebarFrame.includes('width:min(100%,300px)'));
+  assert.ok(sidebarFrame.includes('height:250px'));
+
+  const oversizedSidebar = '<script>atOptions = {\'key\':\'wrong-728\',\'format\':\'iframe\',\'height\':90,\'width\':728,\'params\':{}};</script><script src="https://ads.example/top.js"></script>';
+  const fittingMobile = '<script>atOptions = {\'key\':\'fit-320\',\'format\':\'iframe\',\'height\':50,\'width\':320,\'params\':{}};</script><script src="https://ads.example/mobile.js"></script>';
+  const oversizedSave = await adminFetch('/admin/ads', {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: form({ adSidebar: oversizedSidebar, adMiddle: fittingMobile }),
+  });
+  assert.equal(oversizedSave.headers.get('location'), '/admin?ok=1');
+  const homeAfterOversizedSave = await (await fetch(`${baseUrl}/`)).text();
+  const oversizedSlotStart = homeAfterOversizedSave.indexOf('<div class="adbox ad-sidebar"');
+  const oversizedFrameStart = homeAfterOversizedSave.indexOf('<iframe ', oversizedSlotStart);
+  const oversizedFrameEnd = homeAfterOversizedSave.indexOf('</iframe>', oversizedFrameStart) + '</iframe>'.length;
+  const selectedFrame = homeAfterOversizedSave.slice(oversizedFrameStart, oversizedFrameEnd);
+  assert.ok(selectedFrame.includes('fit-320'));
+  assert.ok(!selectedFrame.includes('wrong-728'));
+  const readiness = await (await adminFetch('/api/admin/readiness')).json();
+  assert.equal(readiness.ads.sidebarConfigured, false);
+  assert.equal(readiness.ads.sidebarCodeProvided, true);
+  assert.equal(readiness.ads.sidebarSource, 'adMiddle-after-oversize');
 });
 
 test('Hindi story creation appends without losing older news; non-Hindi story blocks if translation is not configured', async () => {

@@ -2425,6 +2425,29 @@ function houseAdHtml() {
 // inside another page's iframe. AdSense tags are emitted directly; Adsterra's
 // atOptions snippets and other arbitrary scripts remain isolated per slot.
 // ---------------------------------------------------------------------------
+function adCodeDimension(code, key) {
+  const text = String(code || '');
+  const pattern = key === 'width'
+    ? /(?:["']width["']\s*:\s*|(?:^|[^\w])width\s*[:=]\s*)["']?(\d{2,4})/i
+    : /(?:["']height["']\s*:\s*|(?:^|[^\w])height\s*[:=]\s*)["']?(\d{2,4})/i;
+  const match = text.match(pattern);
+  return match ? Number(match[1]) : 0;
+}
+
+function sidebarAdChoice() {
+  const dedicated = String(settings.adSidebar || '').trim();
+  const dedicatedWidth = adCodeDimension(dedicated, 'width');
+  if (dedicated && (!dedicatedWidth || dedicatedWidth <= 320)) {
+    return { code: dedicated, source: 'dedicated', width: dedicatedWidth };
+  }
+  const fallback = String(settings.adMiddle || '').trim();
+  const fallbackWidth = adCodeDimension(fallback, 'width');
+  if (fallback && (!fallbackWidth || fallbackWidth <= 320)) {
+    return { code: fallback, source: dedicated ? 'adMiddle-after-oversize' : 'adMiddle', width: fallbackWidth };
+  }
+  return { code: '', source: (dedicated || fallback) ? 'house-too-wide' : 'house-empty', width: 0 };
+}
+
 function wrapAdCode(code) {
   const raw = String(code || '').trim();
   if (!raw) return '';
@@ -2433,8 +2456,8 @@ function wrapAdCode(code) {
     const doc = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
       + '<style>html,body{margin:0;padding:0;overflow:hidden;background:transparent}</style></head><body>'
       + raw + '</body></html>';
-    const height = Math.min(600, Math.max(40, Number((raw.match(/[\"']height[\"']\s*:\s*(\d+)/i) || [])[1] || 100)));
-    const width = Math.min(1200, Math.max(100, Number((raw.match(/[\"']width[\"']\s*:\s*(\d+)/i) || [])[1] || 728)));
+    const height = Math.min(600, Math.max(40, adCodeDimension(raw, 'height') || 100));
+    const width = Math.min(1200, Math.max(100, adCodeDimension(raw, 'width') || 728));
     return `<iframe srcdoc="${esc(doc)}" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox" referrerpolicy="strict-origin-when-cross-origin" style="width:min(100%,${width}px);height:${height}px;max-width:100%;border:0;display:block;margin:0 auto" scrolling="no" loading="lazy" title="विज्ञापन"></iframe>`;
   }
   return raw;
@@ -2446,7 +2469,8 @@ function adSlot(kind) {
   if (kind === 'top') code = settings.adTop || settings.adMiddle || '';
   else if (kind === 'top2') code = settings.adTop2 || settings.adMiddle || settings.adTop || '';
   else if (kind === 'inArticle') code = settings.adInArticle || settings.adMiddle || settings.adTop || '';
-  else if (kind === 'sidebar') code = settings.adSidebar || settings.adTop || settings.adMiddle || '';
+  // Never squeeze an oversized unit into the narrow sidebar.
+  else if (kind === 'sidebar') code = sidebarAdChoice().code;
   else if (kind === 'bottom') code = settings.adBottom || settings.adMiddle || settings.adTop || '';
   else if (kind === 'middle') code = settings.adMiddle || settings.adBottom || settings.adTop || '';
   const inner = code && code.trim() ? wrapAdCode(code) : houseAdHtml();
@@ -2461,7 +2485,7 @@ function moneySlot(kind) {
   if (kind === 'top') code = settings.adTop || settings.adMiddle || '';
   else if (kind === 'top2') code = settings.adTop2 || settings.adMiddle || settings.adTop || '';
   else if (kind === 'inArticle') code = settings.adInArticle || settings.adMiddle || settings.adTop || '';
-  else if (kind === 'sidebar') code = settings.adSidebar || settings.adTop || settings.adMiddle || '';
+  else if (kind === 'sidebar') code = sidebarAdChoice().code;
   else if (kind === 'bottom') code = settings.adBottom || settings.adMiddle || settings.adTop || '';
   else if (kind === 'middle') code = settings.adMiddle || settings.adBottom || settings.adTop || '';
   if (code && code.trim()) return adSlot(kind);  // adSlot khud wrapAdCode karta hai
@@ -3359,8 +3383,9 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
         <div class="hint">अगर खाली छोड़ा तो ऊपर वाला (728×90) वाला code यहाँ भी दिखेगा।</div></div>
       <div class="f"><label>खबर के अंदर का ad</label>
         <textarea name="adInArticle" placeholder="&lt;div&gt;...&lt;/div&gt;">${esc(settings.adInArticle || '')}</textarea></div>
-      <div class="f"><label>Sidebar ad (250x250 ya 300x250)</label>
-        <textarea name="adSidebar" placeholder="&lt;div&gt;...&lt;/div&gt;">${esc(settings.adSidebar || '')}</textarea></div>
+      <div class="f"><label>Sidebar ad (250×250 / 300×250 — dedicated unit)</label>
+        <textarea name="adSidebar" placeholder="provider ka complete sidebar unit code">${esc(settings.adSidebar || '')}</textarea>
+        <div class="hint">Side slot pehle yahi dedicated code use karega. Code blank ho ya declared width 320px se zyada ho to compatible adMiddle fallback (default 320×50) चलेगा; 728×90 top banner ko narrow sidebar me force nahi karenge. Phone (≤900px) par sidebar feed ke neeche aata hai, side me nahi.</div></div>
       <div class="f"><label>नीचे का banner (home + khabar ke neeche)</label>
         <textarea name="adBottom" placeholder="&lt;div&gt;...&lt;/div&gt;">${esc(settings.adBottom || '')}</textarea></div>
       <div class="f"><label>AdSense Publisher ID (optional — account meta tag)</label>
@@ -3463,7 +3488,8 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
     var video=vd.ready?'Silent caption video prerequisites pass; daily cap '+((vd.storage&&vd.storage.dailyVideoLimit)||3)+'.':'Silent caption video: OFF / '+(vd.reason||'prerequisites not ready');
     var ads=d.ads||{};
     var adStatus=ads.placementConfigured?'Ad placement code saved; network serving/approval not verified.':'No placement code saved; add the complete unit code from your provider.';
-    readiness.textContent=data+' '+tr+' '+media+' '+tg+' '+video+' '+adStatus;
+    var sideAdStatus=ads.sidebarSource==='dedicated'?'Dedicated sidebar unit selected; actual serving is not verified.':ads.sidebarSource==='adMiddle'?'No dedicated sidebar unit; using the adMiddle fallback. A 250x250/300x250 unit is recommended.':ads.sidebarSource==='adMiddle-after-oversize'?'Sidebar unit is wider than 320px; using adMiddle fallback instead.':ads.sidebarSource==='house-too-wide'?'Sidebar and adMiddle code are wider than 320px; showing house-ad fallback.':'No compatible sidebar unit; showing house-ad fallback.';
+    readiness.textContent=data+' '+tr+' '+media+' '+tg+' '+video+' '+adStatus+' '+sideAdStatus;
   }).catch(function(){if(readiness)readiness.textContent='Readiness status unavailable; translation, media, Telegram and video remain fail-closed.';});
   var form=document.getElementById('storyEditorForm');
   if(!form)return;
@@ -3993,6 +4019,7 @@ const server = http.createServer(async (req, res) => {
       if (!isAdmin(req)) return sendJson(res, 401, { ok: false, error: 'Admin login required' });
       let translationReady = false;
       try { translationReady = !!languageAutomation.loadTranslationAdapter(process.env); } catch {}
+      const sidebarStatus = sidebarAdChoice();
       return sendJson(res, 200, {
         storage: await mediaStore.status(),
         dataWriteSafe: ownNewsSafeToWrite && settingsSafeToWrite && analyticsSafeToWrite,
@@ -4002,6 +4029,10 @@ const server = http.createServer(async (req, res) => {
         telegramConfigured: telegramGateway.enabled(),
         ads: {
           placementConfigured: !!(settings.adTop || settings.adTop2 || settings.adMiddle || settings.adBottom || settings.adInArticle || settings.adSidebar),
+          sidebarConfigured: sidebarStatus.source === 'dedicated',
+          sidebarCodeProvided: !!String(settings.adSidebar || '').trim(),
+          sidebarSource: sidebarStatus.source,
+          sidebarWidth: sidebarStatus.width || null,
           adsTxtConfigured: !!String(settings.adsTxt || '').trim() && !String(settings.adsTxt || '').trim().startsWith('#'),
           adsensePublisherConfigured: !!String(settings.adsenseClient || '').trim(),
           deliveryVerified: false,
@@ -4425,6 +4456,7 @@ ${settings.adsenseHead || ''}
   .adbox{background:#fff;border:1px dashed #d5d9e0;border-radius:12px;padding:10px;margin:20px 0;text-align:center;min-height:60px;overflow:hidden;position:relative;isolation:isolate;z-index:0}
   .adbox .lbl{font-size:9.5px;color:#9ca3af;letter-spacing:1px;text-transform:uppercase;margin-bottom:4px;position:relative;z-index:1}
   .adbox>iframe{position:relative;z-index:2;max-width:100%}
+  .adbox.ad-sidebar{padding-left:0;padding-right:0;border-left:0;border-right:0}
   .adbox .ad-fallback{position:relative;z-index:1;pointer-events:none}
   .modal{position:fixed;inset:0;background:rgba(10,12,16,.6);backdrop-filter:blur(3px);z-index:100;display:none;align-items:center;justify-content:center;padding:18px}
   .modal.show{display:flex}
