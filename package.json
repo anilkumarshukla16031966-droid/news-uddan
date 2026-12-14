@@ -4,7 +4,8 @@
   "description": "News Uddan — खबरों की उड़ान. Automatic Hindi news website (zero dependencies).",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test"
   },
   "engines": {
     "node": ">=18"

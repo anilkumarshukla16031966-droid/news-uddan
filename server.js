@@ -20,6 +20,7 @@ const path = require('path');
 const crypto = require('crypto');
 const mediaStore = require('./media-store');
 const autoVideo = require('./auto-video');
+const languageAutomation = require('./language-automation');
 
 const PORT = process.env.PORT || 3000;
 const REFRESH_MS = 3 * 60 * 1000;
@@ -32,6 +33,9 @@ const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
 
 // Admin password — Render me env var ADMIN_PASS se badal sakte hain
 const ADMIN_PASS = String(process.env.ADMIN_PASS || '').trim();
+const AUTO_PUBLISH_ENABLED = String(process.env.AUTO_PUBLISH_ENABLED || '0') === '1';
+const AUTO_TRANSLATION_ENABLED = String(process.env.AUTO_TRANSLATION_ENABLED || '0') === '1';
+const NEWS_INGEST_TOKEN = String(process.env.NEWS_INGEST_TOKEN || '');
 const SITE_URL = (process.env.SITE_URL || 'https://news-uddan.onrender.com').replace(/\/$/, '');
 const SITE_NAME = 'News Uddan';
 const SITE_TAGLINE = 'खबरों की उड़ान';
@@ -132,6 +136,11 @@ function normalizeState(value = '') {
 }
 function stateSelectOptions(selected = '') {
   return `<option value="">राज्य चुनें</option>${STATES.map(([id, hi, en]) => `<option value="${id}"${id === selected ? ' selected' : ''}>${hi} / ${en}</option>`).join('')}`;
+}
+function sourceLanguageOptions() {
+  return `<option value="">राज्य के अनुसार स्वतः</option>${Object.entries(languageAutomation.LANGUAGE_META)
+    .filter(([code]) => code !== 'en' && code !== 'aw')
+    .map(([code, meta]) => `<option value="${esc(code)}">${esc(meta.label)}</option>`).join('')}`;
 }
 function cleanHttpUrl(value = '') {
   try {
@@ -250,14 +259,10 @@ function sanitizeArticle(a) {
   out.sourceUrl = cleanHttpUrl(a.sourceUrl || '');
   out.videoUrl = cleanVideoUrl(a.videoUrl || '');
   if (a.image) out.image = cleanImageUrl(a.image);
-  if (a.translations && typeof a.translations === 'object') {
-    const en = a.translations.en || {};
-    const aw = a.translations.aw || {};
-    out.translations = {
-      en: { title: cleanText(en.title || '').slice(0, 200), desc: cleanMultiline(en.desc || '').slice(0, 12000) },
-      aw: { title: cleanText(aw.title || '').slice(0, 200), desc: cleanMultiline(aw.desc || '').slice(0, 12000) },
-    };
-  }
+  out.originalLanguage = languageAutomation.languageCode(a.originalLanguage) || 'hi';
+  out.categories = languageAutomation.categoriesOf(a);
+  out.category = out.categories[0] || (CATEGORIES[a.category] ? a.category : 'top');
+  out.translations = languageAutomation.sanitizeTranslations(a.translations, out.originalLanguage);
   // Keep the existing displayed publisher behavior; official/source links are shown separately.
   out.source = SITE_NAME;
   return out;
@@ -2464,7 +2469,7 @@ function listResponse(query) {
       articles: all.slice(start, start + perPage).map((a) => ({ ...sanitizeArticle(a), trendScore: a.trendScore, views: a.views })),
     };
   }
-  if (category && CATEGORIES[category]) list = list.filter((a) => a.category === category);
+  if (category && CATEGORIES[category]) list = list.filter((a) => languageAutomation.categoriesOf(a).includes(category));
   if (stateCode) list = list.filter((a) => normalizeState(a.state) === stateCode);
   if (q) {
     list = list.filter((a) =>
@@ -2687,20 +2692,24 @@ function parseForm(body) {
   }
   return out;
 }
+function safeTokenMatches(received, expected) {
+  if (typeof received !== 'string' || typeof expected !== 'string' || !received || !expected) return false;
+  const a = Buffer.from(received, 'utf8'), b = Buffer.from(expected, 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
 
 // ---------------------------------------------------------------------------
 // Article page (SEO ke liye — Google isko index karega, share bhi isi par hoga)
 // ---------------------------------------------------------------------------
 function articleLanguageEntries(a) {
-  const out = [{ id: 'hi', htmlLang: 'hi', label: 'हिन्दी', title: a.title, desc: a.desc || '' }];
-  const tr = a.translations && typeof a.translations === 'object' ? a.translations : {};
-  if (tr.en && cleanText(tr.en.title) && cleanMultiline(tr.en.desc)) {
-    out.push({ id: 'en', htmlLang: 'en', label: 'English', title: cleanText(tr.en.title), desc: cleanMultiline(tr.en.desc) });
-  }
-  if (tr.aw && cleanText(tr.aw.title) && cleanMultiline(tr.aw.desc)) {
-    out.push({ id: 'aw', htmlLang: 'awa', label: 'अवधी', title: cleanText(tr.aw.title), desc: cleanMultiline(tr.aw.desc) });
-  }
-  return out;
+  return languageAutomation.languageEntries(a).map((entry) => ({
+    ...entry,
+    title: cleanText(entry.title || ''),
+    desc: cleanMultiline(entry.desc || ''),
+  })).filter((entry) => entry.title && entry.desc);
+}
+function categoryLabels(a) {
+  return languageAutomation.categoriesOf(a).map((id) => CATEGORIES[id]?.label || id).join(' · ');
 }
 function articleLocationLabel(a) {
   const state = STATES.find((x) => x[0] === normalizeState(a.state));
@@ -2751,6 +2760,7 @@ function articlePage(a) {
   const img = a.image ? (a.image.startsWith('/media/') ? `${SITE_URL}${a.image}` : `${SITE_URL}/imgproxy?u=${encodeURIComponent(a.image)}`) : `${SITE_URL}/og.png`;
   const desc = (a.desc || a.title || '').slice(0, 160);
   const languages = articleLanguageEntries(a);
+  const initialHtmlLang = languages[0]?.htmlLang || 'hi';
   const byline = BYLINES.includes(a.byline) ? a.byline : 'News Uddan Team';
   const locationLabel = articleLocationLabel(a);
   const videoHtml = renderArticleVideo(a, img);
@@ -2771,7 +2781,7 @@ function articlePage(a) {
   const shareUrl = encodeURIComponent(url);
 
   return `<!DOCTYPE html>
-<html lang="hi">
+<html lang="${esc(initialHtmlLang)}">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -2847,7 +2857,7 @@ ${settings.adsenseClient ? `<meta name="google-adsense-account" content="${esc(s
   <article class="card">
     ${a.image ? `<div class="hero"><img src="${esc(publicImageUrl(a.image))}" alt="${esc(a.title)}" onerror="this.parentNode.style.display='none'"></div>` : ''}
     <div class="body">
-      <span class="pill${a.own ? ' own' : ''}">${a.own ? 'आपकी खबर' : esc(CATEGORIES[a.category]?.label || 'खबर')}</span>
+      <span class="pill${a.own ? ' own' : ''}">${a.own ? 'आपकी खबर' : esc(categoryLabels(a) || CATEGORIES[a.category]?.label || 'खबर')}</span>
       <h1 id="articleHeadline">${esc(a.title)}</h1>
       <div class="meta">रिपोर्ट: <b>${esc(byline)}</b>${locationLabel ? ` · ${esc(locationLabel)}` : ''} · ${new Date(a.ts).toLocaleString('hi-IN', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' })}${a.sourceUrl ? `<br><a href="${esc(a.sourceUrl)}" target="_blank" rel="noopener nofollow">स्रोत / संदर्भ लिंक ↗</a>` : ''}</div>
       ${moneySlot('inArticle')}
@@ -3013,7 +3023,7 @@ function adminPage() {
     <tr>
       <td>${a.image ? `<img src="${esc(publicImageUrl(a.image))}" style="width:52px;height:38px;object-fit:cover;border-radius:6px">` : '<span style="color:#6b7280">—</span>'}</td>
       <td><b>${esc(a.title)}</b><div style="color:#6b7280;font-size:12px">${new Date(a.ts).toLocaleString('hi-IN')}</div></td>
-      <td>${esc(CATEGORIES[a.category]?.label || a.category)}</td>
+      <td>${esc(categoryLabels(a) || CATEGORIES[a.category]?.label || a.category)}</td>
       <td>${t ? `<span class="mini" style="background:#fff1f0;color:#d92027;border-color:#ffd7d2">🔥 ${t.rank}</span> <span style="color:#6b7280;font-size:11px">${t.score}</span>` : '<span style="color:#9aa3b2;font-size:12px">—</span>'}</td>
       <td style="white-space:nowrap">
         <a class="mini" href="/news/${encodeURIComponent(a.id)}" target="_blank">देखें</a>
@@ -3155,12 +3165,18 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
         <div class="f"><label>स्रोत</label>
           <input name="source" value="News Uddan" maxlength="60" readonly style="background:#f1f2f5;color:#6b7280"></div>
       </div>
+      <div class="f"><label>दूसरी श्रेणी (वैकल्पिक)</label>
+        <select name="category2"><option value="">कोई दूसरी श्रेणी नहीं</option>${Object.entries(CATEGORIES).filter(([k]) => k !== 'trending').map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('')}</select>
+        <div class="hint">एक ही खबर दो श्रेणियों में दिखाई जा सकती है; मुख्य पृष्ठ पर पिन अलग से करें।</div></div>
       <div class="grid">
-        <div class="f"><label>राज्य (राज्य न्यूज़ के लिए ज़रूरी)</label>
+        <div class="f"><label>राज्य (राज्य समाचार के लिए)</label>
           <select name="state">${stateSelectOptions('uttar-pradesh')}</select></div>
         <div class="f"><label>जिला</label>
           <input name="district" placeholder="जैसे: अमेठी" maxlength="80"></div>
       </div>
+      <div class="f"><label>मूल समाचार की भाषा</label>
+        <select name="sourceLanguage">${sourceLanguageOptions()}</select>
+        <div class="hint">लखनऊ/अमेठी और उत्तर प्रदेश की खबरें मूल रूप से हिंदी रहेंगी। दूसरे राज्यों में सूची से भाषा चुनें या राज्य के तय default का उपयोग करें। अंग्रेज़ी मूल समाचार नहीं; यह पाठक के लिए अनुवाद विकल्प है।</div></div>
       <div class="grid">
         <div class="f"><label>इलाका / सड़क / ब्लॉक (अगर लागू हो)</label>
           <input name="locality" placeholder="जैसे: गौरीगंज, जगदीशपुर, सड़क/मोहल्ला" maxlength="100"></div>
@@ -3177,14 +3193,18 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
           ⚖️ <b>कॉपीराइट नियम:</b> किसी और की खबर का टेक्स्ट copy-paste <b>न</b> करें। तथ्य वही रखें, शब्द अपने लिखें।
           <br>👤 <b>बायलाइन:</b> News Uddan Team / Siddhivinayak Reporting दिखेगी; तथ्य के लिए ज़रूरी व्यक्ति-नाम न हटाएँ और संदर्भ लिंक दें.
         </div></div>
-      <div class="f"><label>English headline और translation</label>
-        <input name="titleEn" placeholder="English headline" maxlength="200">
-        <textarea name="descEn" rows="5" placeholder="English version of the report"></textarea>
-        <div class="hint">अमेठी, कृषि और राज्य category में Hindi + English भरना ज़रूरी है।</div></div>
+      <div class="f"><label>हिंदी पढ़ने वाला अनुवाद (राज्य-भाषा की खबर के लिए; वैकल्पिक)</label>
+        <input name="titleHi" placeholder="हिंदी शीर्षक" maxlength="200">
+        <textarea name="descHi" rows="5" placeholder="हिंदी अनुवाद"></textarea></div>
+      <div class="f"><label>English reading translation (वैकल्पिक)</label>
+        <input name="titleEn" placeholder="English translated headline" maxlength="200">
+        <textarea name="descEn" rows="5" placeholder="English translation of the same report"></textarea>
+        <div class="hint">यह उसी खबर का पाठक-अनुवाद है—अलग अंग्रेज़ी खबर नहीं। Translation provider configured होने पर खाली अनुवाद अपने-आप बन सकते हैं।</div></div>
       <div class="grid">
-        <div class="f"><label>अवधी headline (अमेठी की खबर के लिए)</label>
-          <input name="titleAw" placeholder="अवधी में शीर्षक" maxlength="200">
-          <textarea name="descAw" rows="5" placeholder="अवधी में खबर"></textarea></div>
+        <div class="f"><label>अवधी (केवल स्पष्ट अनुरोध पर)</label>
+          <label style="display:flex;gap:8px;align-items:flex-start;font-weight:600;margin-top:8px"><input type="checkbox" name="awadhiRequested" value="1" style="width:auto;margin-top:4px"> इस खबर के लिए अवधी जोड़ने का अनुरोध है</label>
+          <input name="titleAw" placeholder="अवधी शीर्षक (यदि तैयार हो)" maxlength="200">
+          <textarea name="descAw" rows="5" placeholder="अवधी अनुवाद (यदि तैयार हो)"></textarea></div>
         <div class="f"><label>कृषि/सरकारी योजना का आधिकारिक स्रोत URL</label>
           <input name="sourceUrl" placeholder="https://सरकारी-विभाग..." maxlength="800">
           <label style="display:flex;gap:8px;align-items:flex-start;font-weight:600;margin-top:8px"><input type="checkbox" name="sourceChecked" value="1" style="width:auto;margin-top:4px"> मैंने स्रोत खोलकर योजना/राशि/तारीख की पुष्टि की है</label>
@@ -3408,7 +3428,7 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
 // Validation, storage status, and admin-only media upload helpers.
 (function(){
   var qs=new URLSearchParams(location.search), alertBox=document.getElementById('formAlert');
-  var messages={missing:'Hindi headline aur news detail bharna zaroori hai.',translations:'Amethi news ke liye English aur Awadhi dono translations bharna zaroori hai; Krishi/State ke liye English bhi bharein.',state:'State category me state aur English translation dono chahiye.',krishi:'Krishi/subsidy/yantra news ke liye official source URL aur source-check checkbox zaroori hai.',source:'Source URL valid http/https link hona chahiye.',rewrite:'Poora article copy-paste karke publish nahi hota. Upar wale form me apni verified report likhein.',video:'Video URL allowlist me nahi hai; local upload ya HTTPS YouTube/Vimeo link use karein.',image:'Image URL sahi HTTPS URL ya uploaded /media link hona chahiye.'};
+  var messages={missing:'हिंदी या चुनी हुई मूल भाषा में शीर्षक और समाचार-विवरण भरना ज़रूरी है।',translations:'अनुवाद के शीर्षक और विवरण दोनों पूरे भरें, या Render में स्वचालित अनुवाद सेवा configure करें।',state:'राज्य श्रेणी के लिए राज्य चुनना ज़रूरी है।',language:'इस राज्य की मूल भाषा सूची में स्पष्ट चुनें।',krishi:'कृषि/योजना समाचार के लिए आधिकारिक स्रोत URL और स्रोत-जाँच आवश्यक है।',source:'स्रोत URL सही http/https लिंक होना चाहिए।',rewrite:'अपनी सत्यापित रिपोर्ट अपने शब्दों में लिखें।',video:'वीडियो URL allowlist में नहीं है; स्थानीय upload या स्वीकृत HTTPS लिंक उपयोग करें।',image:'चित्र का URL सही HTTPS लिंक या upload किया हुआ /media लिंक होना चाहिए।'};
   var err=qs.get('err');if(err&&messages[err]){alertBox.textContent=messages[err];alertBox.style.display='block';}
   if(location.search.includes('ok=1'))window.scrollTo({top:0,behavior:'smooth'});
   var statusBox=document.getElementById('mediaStatus'), videoBtn=document.getElementById('uploadVideoButton'), thumbBtn=document.getElementById('uploadThumbButton');
@@ -3631,7 +3651,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/trending') {
       const n = Math.min(60, Math.max(1, parseInt(url.searchParams.get('n') || '20', 10)));
       const list = trendingList(n).map((a) => ({
-        id: a.id, title: a.title, category: a.category, catLabel: CATEGORIES[a.category]?.label || 'खबर',
+        id: a.id, title: a.title, category: a.category, categories: languageAutomation.categoriesOf(a), catLabel: categoryLabels(a) || CATEGORIES[a.category]?.label || 'खबर',
         own: !!a.own, ts: a.ts, views: a.views, trendScore: a.trendScore,
       }));
       return sendJson(res, 200, { count: list.length, updated: Date.now(), trending: list });
@@ -3641,6 +3661,67 @@ const server = http.createServer(async (req, res) => {
       refreshAll().then(() => sendJson(res, 200, { ok: true, total: allArticles().length, lastUpdated }))
                   .catch((e) => sendJson(res, 500, { ok: false, error: e.message }));
       return;
+    }
+    if (p === '/api/automation/news') {
+      if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'POST_REQUIRED' });
+      if (!AUTO_PUBLISH_ENABLED) return sendJson(res, 503, { ok: false, error: 'AUTOMATION_DISABLED' });
+      if (NEWS_INGEST_TOKEN.length < 32) return sendJson(res, 503, { ok: false, error: 'INGEST_AUTH_NOT_CONFIGURED' });
+      const auth = String(req.headers.authorization || '').match(/^Bearer\s+(.+)$/i);
+      if (!auth || !safeTokenMatches(auth[1], NEWS_INGEST_TOKEN)) return sendJson(res, 401, { ok: false, error: 'UNAUTHORIZED' });
+      let input;
+      try { input = JSON.parse(await readBody(req, 1024 * 1024)); }
+      catch { return sendJson(res, 400, { ok: false, error: 'INVALID_JSON' }); }
+      try {
+        const title = cleanText(input.title || '').slice(0, 200);
+        const desc = cleanMultiline(input.desc || input.body || '').slice(0, 12000);
+        if (!title || !desc) return sendJson(res, 422, { ok: false, error: 'TITLE_AND_DESC_REQUIRED' });
+        const rawCategories = Array.isArray(input.categories) ? input.categories : [input.category || 'top'];
+        const categories = [...new Set(rawCategories.map((x) => languageAutomation.cleanSlug(x)).filter((x) => CATEGORIES[x]))];
+        if (!categories.length || categories.length > 5) return sendJson(res, 422, { ok: false, error: 'INVALID_CATEGORIES' });
+        let state = normalizeState(input.state || '');
+        let district = cleanText(input.district || '').slice(0, 80);
+        if (categories.includes('amethi')) { state = 'uttar-pradesh'; district = 'Amethi'; }
+        if (categories.includes('lucknow') && !state) { state = 'uttar-pradesh'; district = district || 'Lucknow'; }
+        if (categories.includes('rajya') && !state) return sendJson(res, 422, { ok: false, error: 'STATE_REQUIRED' });
+        if (categories.includes('krishi') && (!cleanHttpUrl(input.sourceUrl || '') || input.sourceChecked !== true)) return sendJson(res, 422, { ok: false, error: 'VERIFIED_SOURCE_REQUIRED' });
+        const sourceLanguage = languageAutomation.resolveOriginalLanguage({ state, district, locality: input.locality, sourceLanguage: input.sourceLanguage });
+        const rawImage = String(input.image || '').trim();
+        const image = rawImage ? cleanImageUrl(rawImage) : '';
+        if (rawImage && !image) return sendJson(res, 422, { ok: false, error: 'INVALID_IMAGE' });
+        const rawSourceUrl = String(input.sourceUrl || '').trim();
+        const sourceUrl = rawSourceUrl ? cleanHttpUrl(rawSourceUrl) : '';
+        if (rawSourceUrl && !sourceUrl) return sendJson(res, 422, { ok: false, error: 'INVALID_SOURCE_URL' });
+        const seed = {
+          title, desc, originalLanguage: sourceLanguage,
+          translations: languageAutomation.sanitizeTranslations(input.translations, sourceLanguage),
+        };
+        const translate = languageAutomation.loadTranslator(process.env);
+        const localized = await languageAutomation.ensureTranslations(seed, {
+          translate, requireAll: true, awadhiRequested: input.awadhiRequested === true,
+        });
+        const ts = Date.now();
+        const id = 'own-' + hashId(title + ts);
+        const byline = BYLINES.includes(input.byline) ? input.byline : 'News Uddan Team';
+        const item = {
+          id, title, desc, originalLanguage: sourceLanguage,
+          translations: localized.translations, readerLanguages: localized.readerLanguages,
+          categories, category: categories[0],
+          link: cleanHttpUrl(input.link || ''), image: image || null,
+          videoUrl: cleanVideoUrl(input.videoUrl || ''), byline, sourceUrl,
+          state, district, locality: cleanText(input.locality || '').slice(0, 100),
+          source: cleanText(input.source || 'News Uddan').slice(0, 60), ts, own: true,
+        };
+        ownNews.unshift(item);
+        saveOwn();
+        if (input.pin === true) { settings.pinnedId = id; saveSettings(); }
+        return sendJson(res, 201, { ok: true, id, categories, readerLanguages: localized.readerLanguages, pinned: input.pin === true });
+      } catch (error) {
+        const safe = new Set(['SOURCE_LANGUAGE_REQUIRED','ENGLISH_IS_READER_TRANSLATION_ONLY','INVALID_ORIGINAL_LANGUAGE','TRANSLATION_PROVIDER_NOT_CONFIGURED','TRANSLATION_PROVIDER_NOT_READY','TRANSLATIONS_NOT_READY']);
+        const code = String(error && error.message || '');
+        const publicError = safe.has(code) ? code : 'NEWS_NOT_PUBLISHED';
+        console.error('[auto-publish] rejected:', publicError);
+        return sendJson(res, 422, { ok: false, error: publicError });
+      }
     }
     if (p === '/api/admin/media') {
       if (!isAdmin(req)) return sendJson(res, 401, { ok: false, error: 'Admin login required' });
@@ -3770,13 +3851,19 @@ const server = http.createServer(async (req, res) => {
         const title = cleanText(f.title || '').slice(0, 200);
         const desc = cleanMultiline(f.desc || '').slice(0, 12000);
         const category = CATEGORIES[f.category] ? f.category : 'top';
+        const category2 = CATEGORIES[f.category2] ? f.category2 : '';
+        const categories = [...new Set([category, category2].filter(Boolean))];
+        const titleHi = cleanText(f.titleHi || '').slice(0, 200);
+        const descHi = cleanMultiline(f.descHi || '').slice(0, 12000);
         const titleEn = cleanText(f.titleEn || '').slice(0, 200);
         const descEn = cleanMultiline(f.descEn || '').slice(0, 12000);
         const titleAw = cleanText(f.titleAw || '').slice(0, 200);
         const descAw = cleanMultiline(f.descAw || '').slice(0, 12000);
         let state = normalizeState(f.state || '');
         let district = cleanText(f.district || '').slice(0, 80);
-        if (category === 'amethi') { state = 'uttar-pradesh'; district = 'Amethi'; }
+        const locality = cleanText(f.locality || '').slice(0, 100);
+        if (categories.includes('amethi')) { state = 'uttar-pradesh'; district = 'Amethi'; }
+        if (categories.includes('lucknow') && !state) { state = 'uttar-pradesh'; district = district || 'Lucknow'; }
         const sourceUrl = cleanHttpUrl(f.sourceUrl || '');
         const image = cleanImageUrl(f.image || '');
         const videoUrl = cleanVideoUrl(f.videoUrl || '');
@@ -3784,38 +3871,52 @@ const server = http.createServer(async (req, res) => {
         if (f.sourceUrl && !sourceUrl) { res.writeHead(302, { Location: '/admin?err=source' }); return res.end(); }
         if (f.image && !image) { res.writeHead(302, { Location: '/admin?err=image' }); return res.end(); }
         if (f.videoUrl && !videoUrl) { res.writeHead(302, { Location: '/admin?err=video' }); return res.end(); }
-        if ((category === 'amethi' && (!titleEn || !descEn || !titleAw || !descAw)) ||
-            ((category === 'rajya' || category === 'krishi') && (!titleEn || !descEn))) {
+        if ((titleHi && !descHi) || (!titleHi && descHi) || (titleEn && !descEn) || (!titleEn && descEn) || (titleAw && !descAw) || (!titleAw && descAw)) {
           res.writeHead(302, { Location: '/admin?err=translations' }); return res.end();
         }
-        if (category === 'rajya' && !state) { res.writeHead(302, { Location: '/admin?err=state' }); return res.end(); }
-        if (category === 'krishi' && (!sourceUrl || f.sourceChecked !== '1')) {
+        if (categories.includes('rajya') && !state) { res.writeHead(302, { Location: '/admin?err=state' }); return res.end(); }
+        if (categories.includes('krishi') && (!sourceUrl || f.sourceChecked !== '1')) {
           res.writeHead(302, { Location: '/admin?err=krishi' }); return res.end();
         }
-        if (title && desc) {
-          const ts = Date.now();
-          const byline = BYLINES.includes(f.byline) ? f.byline : 'News Uddan Team';
-          ownNews.unshift({
-            id: 'own-' + hashId(title + ts),
-            title, desc,
-            link: cleanHttpUrl(f.link || ''),
-            image: image || null,
-            videoUrl: videoUrl || '',
-            byline,
-            sourceUrl,
-            state,
-            district,
-            locality: cleanText(f.locality || '').slice(0, 100),
-            translations: {
-              en: { title: titleEn, desc: descEn },
-              aw: { title: titleAw, desc: descAw },
-            },
-            source: cleanText(f.source || 'News Uddan').slice(0, 60),
-            category,
-            ts, own: true,
+        let originalLanguage;
+        try { originalLanguage = languageAutomation.resolveOriginalLanguage({ state, district, locality, sourceLanguage: f.sourceLanguage || '' }); }
+        catch { res.writeHead(302, { Location: '/admin?err=language' }); return res.end(); }
+        const awadhiRequested = f.awadhiRequested === '1';
+        const translations = {};
+        if (originalLanguage !== 'hi' && titleHi && descHi) translations.hi = { title: titleHi, desc: descHi };
+        if (titleEn && descEn) translations.en = { title: titleEn, desc: descEn };
+        if (awadhiRequested && titleAw && descAw) translations.aw = { title: titleAw, desc: descAw };
+        let localized = { title, desc, originalLanguage, translations };
+        try {
+          const translator = languageAutomation.loadTranslator(process.env);
+          localized = await languageAutomation.ensureTranslations(localized, {
+            translate: translator,
+            requireAll: AUTO_TRANSLATION_ENABLED || awadhiRequested,
+            awadhiRequested,
           });
-          saveOwn();
+        } catch {
+          res.writeHead(302, { Location: '/admin?err=translations' }); return res.end();
         }
+        const ts = Date.now();
+        const byline = BYLINES.includes(f.byline) ? f.byline : 'News Uddan Team';
+        ownNews.unshift({
+          id: 'own-' + hashId(title + ts),
+          title, desc, originalLanguage,
+          link: cleanHttpUrl(f.link || ''),
+          image: image || null,
+          videoUrl: videoUrl || '',
+          byline,
+          sourceUrl,
+          state,
+          district,
+          locality,
+          translations: localized.translations,
+          readerLanguages: localized.readerLanguages,
+          source: cleanText(f.source || 'News Uddan').slice(0, 60),
+          categories, category,
+          ts, own: true,
+        });
+        saveOwn();
         res.writeHead(302, { Location: '/admin?ok=1' });
         return res.end();
       }
@@ -4175,6 +4276,7 @@ ${settings.adsenseHead || ''}
   function gradFor(str){var h=0;for(var i=0;i<str.length;i++)h=(h*31+str.charCodeAt(i))>>>0;var g=GRADS[h%GRADS.length];return "linear-gradient(135deg,"+g[0]+","+g[1]+")"}
   function timeAgo(ts){if(!ts)return "";var d=Math.floor((Date.now()-ts)/1000);if(d<60)return "अभी";if(d<3600)return Math.floor(d/60)+" मिनट पहले";if(d<86400)return Math.floor(d/3600)+" घंटे पहले";if(d<604800)return Math.floor(d/86400)+" दिन पहले";try{return new Date(ts).toLocaleDateString("hi-IN",{day:"numeric",month:"short"})}catch(e){return ""}}
   function catLabel(id){for(var i=0;i<CATS.length;i++)if(CATS[i].id===id)return CATS[i].label;return "खबर"}
+  function articleCatLabel(a){var ids=Array.isArray(a.categories)?a.categories:[a.category];var labels=ids.map(catLabel);return Array.from(new Set(labels)).join(' · ')||catLabel(a.category)}
   function proxyImg(u){return u?(u.indexOf("/media/")===0?u:"/imgproxy?u="+encodeURIComponent(u)):""}
   function imgTag(a){var style=gradFor(a.id||a.title||"x");
     if(a.image)return '<img loading="lazy" src="'+esc(proxyImg(a.image))+'" alt="" onerror="this.onerror=null;this.parentNode.innerHTML=&quot;<div class=\\'ph\\' style=\\''+style+'\\'>📰</div>&quot;">';
@@ -4208,10 +4310,10 @@ ${settings.adsenseHead || ''}
   function cardHtml(a){return '<a class="card" href="/news/'+encodeURIComponent(a.id)+'" data-id="'+esc(a.id)+'">'+
     '<div class="thumb">'+imgTag(a)+"</div>"+
     '<div class="in">'+
-      '<span class="tag'+(a.own?" own":(a.wire?" wire":""))+'">'+(a.own?"⭐ आपकी खबर":(a.wire?"📰 ब्रीफ":esc(catLabel(a.category))))+"</span>"+
+      '<span class="tag'+(a.own?" own":(a.wire?" wire":""))+'">'+(a.own?"⭐ आपकी खबर":(a.wire?"📰 ब्रीफ":esc(articleCatLabel(a))))+"</span>"+
       "<h3>"+esc(a.title)+"</h3>"+
       (a.desc?"<p>"+esc(a.desc)+"</p>":"")+
-      '<div class="foot"><span>'+esc(a.own?"⭐ News Uddan":catLabel(a.category))+"</span><span>"+timeAgo(a.ts)+"</span></div>"+
+      '<div class="foot"><span>'+esc(a.own?"⭐ News Uddan":articleCatLabel(a))+"</span><span>"+timeAgo(a.ts)+"</span></div>"+
     "</div></a>"}
 
   function renderHero(list){
@@ -4219,7 +4321,7 @@ ${settings.adsenseHead || ''}
     if(state.category||state.q){heroArea.innerHTML="";return}
     var main=list[0],side=list.slice(1,4);
     var sideHtml=side.map(function(a){return '<a class="side-card" href="/news/'+encodeURIComponent(a.id)+'" data-id="'+esc(a.id)+'">'+
-      '<div class="thumb">'+imgTag(a)+"</div><div><h3>"+esc(a.title)+'</h3><div class="src">'+esc(a.own?"⭐ News Uddan":catLabel(a.category))+"</div></div></a>"}).join("");
+      '<div class="thumb">'+imgTag(a)+"</div><div><h3>"+esc(a.title)+'</h3><div class="src">'+esc(a.own?"⭐ News Uddan":articleCatLabel(a))+"</div></div></a>"}).join("");
     heroArea.innerHTML='<div class="grid-2"><a class="hero" href="/news/'+encodeURIComponent(main.id)+'" data-id="'+esc(main.id)+'">'+
       imgTag(main)+'<div class="veil"></div><div class="body">'+
         '<span class="pill'+(main.own?" own":"")+'">'+(main.own?"⭐ आपकी खबर":"ब्रेकिंग")+"</span>"+
@@ -4253,10 +4355,10 @@ ${settings.adsenseHead || ''}
     img.style.minHeight="";
     if(a.image){img.style.display="";img.src=proxyImg(a.image);img.alt=a.title}
     else{img.style.display="none";img.parentNode.style.background=style}
-    $("mTag").textContent=a.own?"⭐ आपकी खबर":catLabel(a.category);
+    $("mTag").textContent=a.own?"⭐ आपकी खबर":articleCatLabel(a);
     $("mTag").className="pill"+(a.own?" own":"");
     $("mTitle").textContent=a.title||"";
-    $("mMeta").textContent=(a.own?"⭐ News Uddan":catLabel(a.category))+" · "+timeAgo(a.ts);
+    $("mMeta").textContent=(a.own?"⭐ News Uddan":articleCatLabel(a))+" · "+timeAgo(a.ts);
     $("mDesc").innerHTML=renderDesc(a.desc);
     var pageUrl=location.origin+"/news/"+encodeURIComponent(a.id);
     var mLink=$("mLink");
