@@ -6,8 +6,9 @@
 
 ## क्या बदला है
 
-- Admin form छोटा किया: headline, एक category, state, पूरी खबर और optional thumbnail.
-- पुरानी खबरों के लिए search, selected story का Edit link और उसी story की thumbnail replace/remove.
+- Admin form छोटा किया: headline, एक category, state, पूरी खबर और optional thumbnail file upload.
+- RSS thumbnail उपलब्ध हो तो wire story में वह दिखती है; image न मिले/लोड न हो तो branded News Uddan graphic fallback आता है (यह वास्तविक news photo नहीं है)। Original feed image की source/reference link article पर दिखाई जाती है.
+- पुरानी खबरों के लिए search, selected story का Edit link और उसी story की thumbnail replace/remove. File upload केवल verified persistent media storage चालू होने पर काम करेगा; default OFF सुरक्षित रहता है.
 - Delete route बंद है। नई खबरें existing `own-news.json` list में append/prepend होती हैं; edit उसी ID पर होता है। Restore/cloud restore ID से merge करता है और existing story को backup वाली पुरानी copy से overwrite नहीं करता।
 - Byline नया हो तो fixed/default **News Uddan Team** है; हर पोस्ट पर byline नहीं पूछा जाता।
 - Source text `title`/`desc` में सुरक्षित रहता है। Hindi source पर translation नहीं बनती; non-Hindi source के लिए केवल Hindi reader translation माँगी जाती है। पुराने English/Awadhi reader translations Admin से content edit करने पर stale हों तो carry-forward नहीं होते।
@@ -85,11 +86,12 @@ Drafts `DATA_DIR/telegram-drafts.json` में private mode-0600 storage त�
 Missing settings के लिए defaults:
 
 - AdSense publisher: `ca-pub-6420078192014556`
+- Default AdSense `ads.txt`: `google.com, pub-6420078192014556, DIRECT, f08c47fec0942fa0` — इसे अपने account dashboard से match करें।
 - Adsterra 728×90: key `ae82a1257fa19f260bb8263cc478dd95`, script URL `https://bauval.org/22/ae82a1257fa19f260bb8263cc478dd95`
 - Adsterra 320×50: key `6113e08ddc31971da8db8ff4456347ae`, script URL `https://bauval.org/22/6113e08ddc31971da8db8ff4456347ae`
 - Telegram contact username `UddanAad`, number `919628735293`
 
-Saved custom values win; intentional blank values stay blank. Ad slots इसी separate build में जोड़े गए हैं। Script-type banner code sandboxed iframe में चलता है; यह QA में fetch/execute नहीं किया गया। Ad network approval, serving, revenue या policy compliance verify नहीं हुई है।
+Saved custom values win; intentional blank values stay blank. AdSense units page में सीधे render होते हैं—उन्हें दूसरे page के iframe में रखने से बचाया गया है। Adsterra के `atOptions` snippets और अन्य arbitrary scripts per-slot sandboxed iframe में रहते हैं, ताकि slots अलग रहें। इससे code placement सही होता है, पर account approval/serving की गारंटी नहीं। केवल अपने provider से मिला trusted ad code डालें; AdSense unit code public page पर execute होगा। QA में किसी external ad script को fetch या execute नहीं किया गया। `ads.txt` के लिए AdSense default record दिया है; अपना exact seller record account dashboard से verify करें; Adsterra/अन्य network entries अलग हो सकती हैं। Ad serving, revenue या network-policy compliance verify नहीं हुई है।
 
 ## Private GitHub backup
 

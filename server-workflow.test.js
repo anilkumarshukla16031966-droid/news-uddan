@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
+const http = require('node:http');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -23,6 +24,16 @@ fs.writeFileSync(path.join(dataDir, 'settings.json'), JSON.stringify({
   adsenseHead: '<script>custom-head</script>', autoNews: '1',
 }));
 fs.writeFileSync(path.join(dataDir, 'analytics.json'), JSON.stringify({ totalViews: 7, days: {}, since: 1700000000000 }));
+const rssFixtureTime = Date.now() - 60_000;
+fs.writeFileSync(path.join(dataDir, 'articles.json'), JSON.stringify({
+  lastUpdated: rssFixtureTime,
+  articles: [{
+    id: 'rss-thumbnail-fixture', title: 'लखनऊ में नई सड़क परियोजना शुरू',
+    desc: 'नगर में सड़क निर्माण की परियोजना शुरू हुई।', link: 'https://source.example/news/road-project',
+    image: 'https://images.example/test/road-project.jpg', source: 'Example Hindi Feed',
+    category: 'lucknow', ts: rssFixtureTime, own: false,
+  }],
+}));
 
 let child;
 let baseUrl;
@@ -93,9 +104,53 @@ test('Admin authentication and readiness report fail-closed translation plus ver
   assert.equal(body.dataWriteSafe, true);
   assert.equal(body.settingsWriteSafe, true);
   assert.equal(body.telegramConfigured, false);
+  assert.equal(body.ads.placementConfigured, true);
+  assert.equal(body.ads.adsTxtConfigured, true);
+  assert.equal(body.ads.deliveryVerified, false);
   assert.equal(body.storage.enabled, true);
   assert.ok(body.storage.diskBytes > 0);
   assert.equal(body.onDemandVideo.enabled, false);
+  const adsTxt = await (await fetch(`${baseUrl}/ads.txt`)).text();
+  assert.match(adsTxt, /google\.com, pub-6420078192014556, DIRECT, f08c47fec0942fa0/);
+});
+
+test('Wire news keeps available RSS thumbnails, and stories without photos show a branded cover', async () => {
+  const response = await fetch(`${baseUrl}/api/news?perPage=60`);
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  const wire = body.articles.find((item) => item.id.startsWith('wire-') && item.image === 'https://images.example/test/road-project.jpg');
+  assert.ok(wire);
+  assert.equal(wire.sourceUrl, 'https://source.example/news/road-project');
+  const articleHtml = await (await fetch(`${baseUrl}/news/${encodeURIComponent(wire.id)}`)).text();
+  assert.match(articleHtml, /class="story-cover"/);
+  assert.ok(articleHtml.includes('source.example/news/road-project'));
+  assert.ok(articleHtml.includes('/imgproxy?u=https%3A%2F%2Fimages.example%2Ftest%2Froad-project.jpg'));
+
+  const fixtureBytes = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+  const imageFixture = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': fixtureBytes.length });
+    res.end(fixtureBytes);
+  });
+  await new Promise((resolve) => imageFixture.listen(0, '127.0.0.1', resolve));
+  try {
+    const fixtureUrl = `http://127.0.0.1:${imageFixture.address().port}/fixture.jpg`;
+    const proxied = await fetch(`${baseUrl}/imgproxy?u=${encodeURIComponent(fixtureUrl)}`);
+    assert.equal(proxied.status, 200);
+    assert.ok(String(proxied.headers.get('content-type')).startsWith('image/jpeg'));
+    assert.deepEqual(Buffer.from(await proxied.arrayBuffer()), fixtureBytes);
+  } finally {
+    await new Promise((resolve, reject) => imageFixture.close((error) => error ? reject(error) : resolve()));
+  }
+
+  const noImagePage = await (await fetch(`${baseUrl}/news/own-sentinel`)).text();
+  assert.match(noImagePage, /class="story-cover"/);
+  const homeHtml = await (await fetch(`${baseUrl}/`)).text();
+  const homeScript = [...homeHtml.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1]).find((x) => x.includes('function imgTag'));
+  assert.ok(homeScript);
+  assert.doesNotThrow(() => new Function(homeScript));
+  assert.match(homeScript, /ph-brand/);
+  assert.match(homeHtml, /\.hero \.veil\{[^}]*z-index:2/);
+  assert.match(homeHtml, /\.hero \.body\{[^}]*z-index:3/);
 });
 
 test('Telegram webhook is wired but refuses requests until credentials and allowlist are configured', async () => {
@@ -124,8 +179,9 @@ test('Search sits above Edit controls; saved overrides persist and missing ad de
   assert.ok(html.includes('ae82a1257fa19f260bb8263cc478dd95'));
   assert.ok(html.includes('6113e08ddc31971da8db8ff4456347ae'));
   const articleHtml = await (await fetch(`${baseUrl}/news/own-sentinel`)).text();
-  assert.ok(articleHtml.includes('sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"'));
-  assert.ok(articleHtml.includes('ae82a1257fa19f260bb8263cc478dd95'));
+  assert.ok(articleHtml.includes('atOptions ='));
+  assert.ok(articleHtml.includes('https://bauval.org/22/ae82a1257fa19f260bb8263cc478dd95'));
+  assert.ok(articleHtml.includes('iframe srcdoc='));
 });
 
 test('Admin settings save persists explicit overrides and intentional blanks', async () => {
@@ -143,6 +199,17 @@ test('Admin settings save persists explicit overrides and intentional blanks', a
   assert.equal(saved.tgUser, 'UddanEditor');
   assert.equal(saved.tgPhone, '919000000000');
   assert.equal(saved.autoNews, '0');
+
+  const googleUnit = '<ins class="adsbygoogle" style="display:block" data-ad-client="ca-pub-test" data-ad-slot="1234567890"></ins><script>(adsbygoogle = window.adsbygoogle || []).push({});</script>';
+  const googleSave = await adminFetch('/admin/ads', {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: form({ adTop: googleUnit, adsenseClient: 'ca-pub-test', adsTxt: 'google.com, pub-test, DIRECT, f08c47fec0942fa0' }),
+  });
+  assert.equal(googleSave.headers.get('location'), '/admin?ok=1');
+  const articleHtml = await (await fetch(`${baseUrl}/news/own-sentinel`)).text();
+  assert.ok(articleHtml.includes('<div class="adbox ad-top"><div class="lbl">विज्ञापन</div><ins class="adsbygoogle"'));
+  assert.ok(articleHtml.includes('(adsbygoogle = window.adsbygoogle || []).push({});'));
+  assert.ok(!articleHtml.includes('iframe srcdoc='));
 });
 
 test('Hindi story creation appends without losing older news; non-Hindi story blocks if translation is not configured', async () => {

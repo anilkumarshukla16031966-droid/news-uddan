@@ -25,6 +25,7 @@ const adminEnhancements = require('./admin-enhancements');
 const telegramModule = require('./telegram-command-gateway');
 const privateData = require('./private-data-store');
 const privateGitHubBackup = require('./private-github-backup');
+const newsThumbnail = require('./news-thumbnail');
 const languageAutomation = require('./language-automation');
 const { Readable } = require('stream');
 
@@ -338,13 +339,7 @@ function parseFeed(xml, feed) {
     const pub = getTag(block, 'pubDate') || getTag(block, 'dc:date') || getTag(block, 'published');
     let ts = parseFeedDate(pub, now);
 
-    let image = getAttr(block, 'media:content', 'url') ||
-                getAttr(block, 'media:thumbnail', 'url') ||
-                getAttr(block, 'enclosure', 'url');
-    if (!image) {
-      const m = block.match(/<img[^>]+src="([^"]+)"/i);
-      if (m) image = decodeEntities(m[1]);
-    }
+    const image = newsThumbnail.extractFeedImage(block);
 
     let source = feed.source;
     let finalTitle = title;
@@ -538,8 +533,9 @@ function buildWireArticles() {
       id: 'wire-' + hashId(key + a.category),
       title,
       desc: body.join('\n\n'),
-      link: '',                        // koi bahar ka link nahi
-      image: null,                     // koi doosri site ki photo nahi
+      link: '',                        // avoid linking RSS text directly from the card
+      sourceUrl: cleanHttpUrl(a.link || ''), // preserve an attribution/reference link on the full story
+      image: cleanImageUrl(a.image || '') || null, // use a feed thumbnail when supplied; UI fallback fills missing images
       source: SITE_NAME,
       category: a.category,
       ts: a.ts,
@@ -2063,6 +2059,7 @@ let lastUpdated = 0;
 let feedStats = [];
 const DEFAULT_ADSENSE_CLIENT = 'ca-pub-6420078192014556';
 const DEFAULT_ADSENSE_HEAD = `<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${DEFAULT_ADSENSE_CLIENT}" crossorigin="anonymous"></script>`;
+const DEFAULT_ADS_TXT = `google.com, ${DEFAULT_ADSENSE_CLIENT.replace(/^ca-/, '')}, DIRECT, f08c47fec0942fa0`;
 const ADSTERAA_TOP_KEY = 'ae82a1257fa19f260bb8263cc478dd95';
 const ADSTERAA_MOBILE_KEY = '6113e08ddc31971da8db8ff4456347ae';
 const DEFAULT_AD_TOP = `<script>atOptions = {'key':'${ADSTERAA_TOP_KEY}','format':'iframe','height':90,'width':728,'params':{}};</script><script data-cfasync="false" src="https://bauval.org/22/${ADSTERAA_TOP_KEY}"></script>`;
@@ -2074,7 +2071,7 @@ let settings = {
   adTop2: '', adBottom: DEFAULT_AD_MOBILE,
   adMiddle: DEFAULT_AD_MOBILE,
   houseAd: '',
-  adsTxt: '',
+  adsTxt: DEFAULT_ADS_TXT,
   hideExternal: '1',
   adsenseClient: DEFAULT_ADSENSE_CLIENT,
   tgUser: 'UddanAad',
@@ -2151,7 +2148,7 @@ function loadFromDisk() {
     backupDir: PRIVATE_BACKUP_DIR, label: 'settings', validate: (x) => !!x && typeof x === 'object' && !Array.isArray(x),
   });
   if (st) {
-    settings = privateData.mergeSettingsDefaults(settings, st, ['adsenseHead','adsenseClient','adTop','adBottom','adMiddle','tgUser','tgPhone']);
+    settings = privateData.mergeSettingsDefaults(settings, st, ['adsenseHead','adsenseClient','adTop','adBottom','adMiddle','adsTxt','tgUser','tgPhone']);
     settingsSafeToWrite = true;
   } else if (fs.existsSync(SETTINGS_FILE)) {
     settingsSafeToWrite = false;
@@ -2424,15 +2421,15 @@ function houseAdHtml() {
 }
 
 // ---------------------------------------------------------------------------
-// ADSTERRA — atOptions wala naam sabhi ads par ek hi hona chahiye,
-// warna ek se zyada banner ek hi page par nahi chalte.
-// Isliye har slot ka script alag "window" me chalaya jata hai (iframe sandbox).
+// Ad rendering. Google AdSense units must be placed in the page itself, not
+// inside another page's iframe. AdSense tags are emitted directly; Adsterra's
+// atOptions snippets and other arbitrary scripts remain isolated per slot.
 // ---------------------------------------------------------------------------
 function wrapAdCode(code) {
   const raw = String(code || '').trim();
   if (!raw) return '';
-  if (/atOptions|<script\b/i.test(raw)) {
-    // Run arbitrary ad script code inside an isolated, sandboxed iframe scope.
+  if (/adsbygoogle|adsense\.js/i.test(raw)) return raw;
+  if (/<script\b/i.test(raw)) {
     const doc = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
       + '<style>html,body{margin:0;padding:0;overflow:hidden;background:transparent}</style></head><body>'
       + raw + '</body></html>';
@@ -2810,6 +2807,14 @@ function articleLocationLabel(a) {
   const state = STATES.find((x) => x[0] === normalizeState(a.state));
   return [a.locality, a.district, state && state[1]].filter(Boolean).join(' · ');
 }
+function articleThumbnailFallback(a) {
+  const palettes = [['#d92027','#f46b45'],['#1e3c72','#2a5298'],['#134e5e','#71b280'],['#42275a','#734b6d'],['#e65c00','#f9d423']];
+  const seed = parseInt(hashId(String(a && (a.id || a.title) || 'news')), 36) || 0;
+  const colors = palettes[seed % palettes.length];
+  const title = cleanText(a && a.title || 'खबर').slice(0, 110);
+  const category = categoryLabels(a) || CATEGORIES[a && a.category]?.label || 'खबर';
+  return `<div class="story-cover" style="background:linear-gradient(135deg,${colors[0]},${colors[1]})"><span class="story-cover-brand">📰 NEWS UDDAN</span><span class="story-cover-category">${esc(category)}</span><strong>${esc(title)}</strong><span class="story-cover-icon">✦</span></div>`;
+}
 function renderArticleVideo(a, posterUrl) {
   const v = cleanVideoUrl(a.videoUrl || '');
   if (!v) return '';
@@ -2913,8 +2918,13 @@ ${settings.adsenseClient ? `<meta name="google-adsense-account" content="${esc(s
   .back:hover{color:#d92027;border-color:#d92027}
   main{padding:20px 0 50px}
   .card{background:#fff;border:1px solid #e6e8ec;border-radius:14px;overflow:hidden}
-  .hero{aspect-ratio:16/9;background:#eceef1}
-  .hero img{width:100%;height:100%;object-fit:cover;display:block}
+  .hero{aspect-ratio:16/9;background:#eceef1;position:relative;overflow:hidden;border-radius:12px}
+  .hero img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;z-index:1}
+  .story-cover{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:space-between;gap:10px;padding:clamp(16px,4vw,32px);color:#fff;overflow:hidden}
+  .story-cover-brand{font-size:11px;font-weight:900;letter-spacing:1.4px;opacity:.8}
+  .story-cover-category{align-self:flex-start;padding:5px 10px;border:1px solid rgba(255,255,255,.4);border-radius:999px;background:rgba(0,0,0,.12);font-size:12px;font-weight:800}
+  .story-cover strong{display:block;max-width:92%;font-size:clamp(18px,3vw,30px);line-height:1.25;text-shadow:0 2px 12px rgba(0,0,0,.3)}
+  .story-cover-icon{position:absolute;right:15px;bottom:6px;font-size:60px;opacity:.16}
   .body{padding:22px 24px 28px}
   .pill{display:inline-block;background:#d92027;color:#fff;font-size:11px;font-weight:800;letter-spacing:.6px;padding:4px 9px;border-radius:5px}
   .pill.own{background:#0f766e}
@@ -2951,7 +2961,7 @@ ${settings.adsenseClient ? `<meta name="google-adsense-account" content="${esc(s
 <main><div class="wrap">
   ${moneySlot('top')}
   <article class="card">
-    ${a.image ? `<div class="hero"><img src="${esc(publicImageUrl(a.image))}" alt="${esc(a.title)}" onerror="this.parentNode.style.display='none'"></div>` : ''}
+    <div class="hero">${articleThumbnailFallback(a)}${a.image ? `<img src="${esc(publicImageUrl(a.image))}" alt="${esc(a.title)}" onerror="this.style.display='none'">` : ''}</div>
     <div class="body">
       <span class="pill${a.own ? ' own' : ''}">${a.own ? 'आपकी खबर' : esc(categoryLabels(a) || CATEGORIES[a.category]?.label || 'खबर')}</span>
       <h1 id="articleHeadline">${esc(a.title)}</h1>
@@ -3116,9 +3126,9 @@ function adminPage(editId = '') {
   const own = ownNews.slice().sort((a, b) => b.ts - a.ts);
   const editing = editId ? ownNews.find((a) => String(a.id) === String(editId)) || null : null;
   const trendMap = new Map(trendingList(200).map((a, i) => [a.id, { rank: i + 1, score: a.trendScore }]));
-  const rows = own.map((a) => { const t = trendMap.get(a.id); const searchable = [a.title,a.desc,categoryLabels(a),a.state,a.district,a.locality].filter(Boolean).join(' '); return `
+  const rows = own.map((a) => { const t = trendMap.get(a.id); const searchable = [a.title,a.desc,categoryLabels(a),a.state,a.district,a.locality].filter(Boolean).join(' '); const palette = [['#d92027','#f46b45'],['#1e3c72','#2a5298'],['#134e5e','#71b280'],['#42275a','#734b6d']]; const seed = parseInt(hashId(String(a.id || a.title || 'news')),36) || 0; const colors = palette[seed % palette.length]; const fallback = `<div aria-label="${esc(categoryLabels(a) || 'खबर')} thumbnail" style="width:52px;height:38px;border-radius:6px;background:linear-gradient(135deg,${colors[0]},${colors[1]});display:grid;place-items:center;color:#fff;font-size:10px;font-weight:800">📰</div>`; return `
     <tr data-search="${esc(searchable)}">
-      <td>${a.image ? `<img src="${esc(publicImageUrl(a.image))}" style="width:52px;height:38px;object-fit:cover;border-radius:6px">` : '<span style="color:#6b7280">—</span>'}</td>
+      <td>${a.image ? `<img src="${esc(publicImageUrl(a.image))}" onerror="this.style.display='none'" style="width:52px;height:38px;object-fit:cover;border-radius:6px">` : fallback}</td>
       <td><b>${esc(a.title)}</b><div style="color:#6b7280;font-size:12px">${new Date(a.ts).toLocaleString('hi-IN')}</div></td>
       <td>${esc(categoryLabels(a) || CATEGORIES[a.category]?.label || a.category)}</td>
       <td>${t ? `<span class="mini" style="background:#fff1f0;color:#d92027;border-color:#ffd7d2">🔥 ${t.rank}</span> <span style="color:#6b7280;font-size:11px">${t.score}</span>` : '<span style="color:#9aa3b2;font-size:12px">—</span>'}</td>
@@ -3325,22 +3335,22 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
     <div style="font-size:13.5px;line-height:1.9;color:#33414a">
       <b>1.</b> नई खबरें: <b>${ownNews.length}</b> प्रकाशित — इस build में scheduled auto-publish default बंद है।<br>
       <b>2.</b> 📝 खबर तभी public होगी जब आप Admin से सेव करें या allowlisted Telegram से स्पष्ट <code>/publish</code> command दें।<br>
-      <b>3.</b> 💰 विज्ञापन: ${(settings.adTop || settings.adBottom || settings.adInArticle || settings.adSidebar || settings.houseAd) ? '<span style="color:#0f766e"><b>चालू</b> — साइट पर दिख रहा है</span>' : '<b style="color:#d92027">कोई ad code नहीं भरा</b> — नीचे विज्ञापन सेटिंग में Adsterra का code डालें या अपना विज्ञापन लिखें'}<br>
+      <b>3.</b> 💰 विज्ञापन: ${(settings.adTop || settings.adBottom || settings.adInArticle || settings.adSidebar || settings.houseAd) ? '<span style="color:#0f766e"><b>कोड सेट है</b> — ad network serving/approval इस पेज से verify नहीं होती</span>' : '<b style="color:#d92027">कोई placement code नहीं भरा</b> — provider से मिला पूरा ad-unit code भरें'}<br>
       <b>4.</b> 🌐 बाहर के लिंक: ${settings.hideExternal === '0' ? 'दिख रहे हैं' : '<span style="color:#0f766e">छिपे हुए — सब News Uddan पर खुलता है</span>'}
     </div>
     <div style="margin-top:12px;padding:11px 13px;background:#fff8e6;border:1px solid #ffe0a3;border-radius:10px;font-size:13px;color:#7a5200;line-height:1.7">
-      <b>सबसे तेज़ कमाई का रास्ता:</b> 1) Adsterra पर अकाउंट बनाएं (तुरंत मंज़ूरी) →
-      2) वहां से banner का code copy करें →
-      3) नीचे "नीचे का banner" बॉक्स में paste करें → सेव करें।
-      आपकी साइट पर तुरंत विज्ञापन दिखने लगेंगे।
+      <b>विज्ञापन लगाने के चरण:</b> 1) चुने हुए network में site/account approval और policy status देखें →
+      2) सही ad-unit/placement का पूरा code provider dashboard से copy करें →
+      3) नीचे सही slot में paste करके सेव करें। Code saved दिखना, ad serving की पुष्टि नहीं है; approval, valid unit, ads.txt और browser/ad-block settings अलग से जाँचें।
     </div>
   </div>
 
   <div class="card">
     <h2><span class="b"></span>विज्ञापन सेटिंग (AdSense / Adsterra)</h2>
     <form method="POST" action="/admin/ads">
-      <div class="f"><label>&lt;head&gt; में जाने वाला code (AdSense verification)</label>
-        <textarea name="adsenseHead" placeholder="&lt;script async src=&quot;...adsbygoogle.js?client=ca-pub-XXXX&quot; crossorigin=&quot;anonymous&quot;&gt;&lt;/script&gt;">${esc(settings.adsenseHead || '')}</textarea></div>
+      <div class="f"><label>&lt;head&gt; में जाने वाला code (AdSense loader / verification)</label>
+        <textarea name="adsenseHead" placeholder="&lt;script async src=&quot;...adsbygoogle.js?client=ca-pub-XXXX&quot; crossorigin=&quot;anonymous&quot;&gt;&lt;/script&gt;">${esc(settings.adsenseHead || '')}</textarea>
+        <div class="hint">यह script अकेले ad-unit नहीं बनाती। AdSense दिखाने के लिए provider का पूरा ad unit (data-ad-slot सहित) नीचे placement में दें।</div></div>
       <div class="f"><label>ऊपर का banner (home page)</label>
         <textarea name="adTop" placeholder="&lt;div&gt;...&lt;/div&gt;">${esc(settings.adTop || '')}</textarea>
         <div class="hint">यहाँ <b>728×90</b> वाला पूरा code paste करें — home और खबर, दोनों के ऊपर दिखेगा।</div></div>
@@ -3353,8 +3363,9 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
         <textarea name="adSidebar" placeholder="&lt;div&gt;...&lt;/div&gt;">${esc(settings.adSidebar || '')}</textarea></div>
       <div class="f"><label>नीचे का banner (home + khabar ke neeche)</label>
         <textarea name="adBottom" placeholder="&lt;div&gt;...&lt;/div&gt;">${esc(settings.adBottom || '')}</textarea></div>
-      <div class="f"><label>AdSense Publisher ID (optional — meta tag ke liye)</label>
-        <input name="adsenseClient" value="${esc(settings.adsenseClient || '')}" placeholder="ca-pub-1234567890123456"></div>
+      <div class="f"><label>AdSense Publisher ID (optional — account meta tag)</label>
+        <input name="adsenseClient" value="${esc(settings.adsenseClient || '')}" placeholder="ca-pub-1234567890123456">
+        <div class="hint">Publisher ID डालने से अपने-आप banner नहीं बनता; placement slot के लिए पूरा generated ad unit code चाहिए।</div></div>
       <div class="f"><label>अपना विज्ञापन / स्पॉन्सर टेक्स्ट (ad code khali ho to yahi dikhega)</label>
         <textarea name="houseAd" placeholder="जैसे: यहां आपका बिज़नेस — टेलीग्राम पर संपर्क करें">${esc(settings.houseAd || '')}</textarea>
         <div class="hint">अगर ऊपर के किसी slot में ad code नहीं है तो उस जगह यह टेक्स्ट दिखेगा। खाली छोड़ो तो "यहां आपका विज्ञापन" वाला बॉक्स दिखेगा — कभी खाली जगह नहीं रहेगी।</div></div>
@@ -3384,9 +3395,9 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
           <option value="0"${!AUTO_NEWS_ENABLED || settings.autoNews === '0' ? ' selected' : ''}>बंद — डिफ़ॉल्ट</option>
         </select>
         <div class="hint">इस अलग build में auto-publish default OFF है; चालू करने के लिए Render Environment में AUTO_NEWS_ENABLED=1 भी आवश्यक है।</div></div>
-      <div class="f"><label>ads.txt का कंटेंट (कोई ad network approve हो तो यहां paste करें)</label>
-        <textarea name="adsTxt" placeholder="google.com, pub-XXXX, DIRECT, f08c47fec0942fa0">${esc(settings.adsTxt || '')}</textarea>
-        <div class="hint">यह साइट के /ads.txt पर दिखेगा। AdSense/Adsterra दोनों को यह चाहिए होता है।</div></div>
+      <div class="f"><label>AdSense / ads.txt seller records</label>
+        <textarea name="adsTxt" placeholder="${esc(DEFAULT_ADS_TXT)}">${esc(settings.adsTxt || '')}</textarea>
+        <div class="hint">यह /ads.txt पर दिखेगा। AdSense seller record को अपने AdSense account में दिए गए record से मिलाएँ; Adsterra/दूसरे network के records उनके dashboard से अलग मिलते हैं।</div></div>
       <div class="f"><label>बाहर की वेबसाइट के लिंक</label>
         <select name="hideExternal">
           <option value="1"${settings.hideExternal !== '0' ? ' selected' : ''}>छिपाओ (सब कुछ News Uddan पर खुले) — recommended</option>
@@ -3450,7 +3461,9 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
     var tg=d.telegramConfigured?'Telegram: configuration flags present; webhook/bot reachability not verified.':'Telegram: OFF / credentials or allowlist not configured.';
     var vd=d.onDemandVideo||{};
     var video=vd.ready?'Silent caption video prerequisites pass; daily cap '+((vd.storage&&vd.storage.dailyVideoLimit)||3)+'.':'Silent caption video: OFF / '+(vd.reason||'prerequisites not ready');
-    readiness.textContent=data+' '+tr+' '+media+' '+tg+' '+video;
+    var ads=d.ads||{};
+    var adStatus=ads.placementConfigured?'Ad placement code saved; network serving/approval not verified.':'No placement code saved; add the complete unit code from your provider.';
+    readiness.textContent=data+' '+tr+' '+media+' '+tg+' '+video+' '+adStatus;
   }).catch(function(){if(readiness)readiness.textContent='Readiness status unavailable; translation, media, Telegram and video remain fail-closed.';});
   var form=document.getElementById('storyEditorForm');
   if(!form)return;
@@ -3987,6 +4000,12 @@ const server = http.createServer(async (req, res) => {
         translationEnabled: AUTO_TRANSLATION_ENABLED,
         translationReady,
         telegramConfigured: telegramGateway.enabled(),
+        ads: {
+          placementConfigured: !!(settings.adTop || settings.adTop2 || settings.adMiddle || settings.adBottom || settings.adInArticle || settings.adSidebar),
+          adsTxtConfigured: !!String(settings.adsTxt || '').trim() && !String(settings.adsTxt || '').trim().startsWith('#'),
+          adsensePublisherConfigured: !!String(settings.adsenseClient || '').trim(),
+          deliveryVerified: false,
+        },
         onDemandVideo: await onDemandVideo.verifyPrerequisites({ mediaStore, env: process.env }),
       });
     }
@@ -4351,10 +4370,10 @@ ${settings.adsenseHead || ''}
   main{padding:22px 0 40px}
   .grid-2{display:grid;grid-template-columns:1fr 320px;gap:26px;align-items:start}
   .hero{position:relative;border-radius:var(--radius);overflow:hidden;background:#20232a;min-height:330px;box-shadow:var(--shadow);display:block}
-  .hero img{width:100%;height:100%;position:absolute;inset:0;object-fit:cover;transition:transform .5s}
+  .hero img{width:100%;height:100%;position:absolute;inset:0;object-fit:cover;transition:transform .5s;z-index:1}
   .hero:hover img{transform:scale(1.03)}
-  .hero .veil{position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,0) 25%,rgba(0,0,0,.55) 62%,rgba(0,0,0,.9) 100%)}
-  .hero .body{position:absolute;left:0;right:0;bottom:0;padding:22px 24px;color:#fff}
+  .hero .veil{position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,0) 25%,rgba(0,0,0,.55) 62%,rgba(0,0,0,.9) 100%);z-index:2}
+  .hero .body{position:absolute;left:0;right:0;bottom:0;padding:22px 24px;color:#fff;z-index:3}
   .pill{display:inline-block;background:var(--red);color:#fff;font-size:11px;font-weight:800;letter-spacing:.7px;padding:4px 9px;border-radius:5px;text-transform:uppercase}
   .pill.own{background:#0f766e}
   .hero h2{margin:10px 0 7px;font-size:27px;line-height:1.32;font-weight:800;letter-spacing:-.3px}
@@ -4363,8 +4382,8 @@ ${settings.adsenseHead || ''}
   .side{display:flex;flex-direction:column;gap:12px}
   .side-card{display:flex;gap:12px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:11px;transition:.15s}
   .side-card:hover{border-color:#d6d9df;box-shadow:var(--shadow);transform:translateY(-1px)}
-  .side-card .thumb{width:86px;height:66px;border-radius:8px;flex:0 0 auto;overflow:hidden;background:#eef0f3}
-  .side-card .thumb img{width:100%;height:100%;object-fit:cover}
+  .side-card .thumb{width:86px;height:66px;border-radius:8px;flex:0 0 auto;overflow:hidden;background:#eef0f3;position:relative}
+  .side-card .thumb img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:1}
   .side-card h3{margin:0 0 5px;font-size:14px;line-height:1.38;font-weight:700;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
   .side-card .src{font-size:11.5px;color:var(--muted);font-weight:600}
   .sec-head{display:flex;align-items:center;gap:10px;margin:30px 0 14px}
@@ -4375,7 +4394,7 @@ ${settings.adsenseHead || ''}
   .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);overflow:hidden;display:flex;flex-direction:column;transition:.18s}
   .card:hover{box-shadow:0 6px 22px rgba(16,24,40,.10);transform:translateY(-2px);border-color:#d8dbe1}
   .card .thumb{aspect-ratio:16/9;background:#eceef1;overflow:hidden;position:relative}
-  .card .thumb img{width:100%;height:100%;object-fit:cover;transition:transform .45s}
+  .card .thumb img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transition:transform .45s;z-index:1}
   .card:hover .thumb img{transform:scale(1.05)}
   .card .in{padding:13px 14px 15px;display:flex;flex-direction:column;gap:8px;flex:1}
   .card .tag{font-size:10.5px;font-weight:800;letter-spacing:.6px;color:var(--red);text-transform:uppercase}
@@ -4385,7 +4404,13 @@ ${settings.adsenseHead || ''}
   .card .foot{margin-top:auto;padding-top:9px;border-top:1px solid #f1f2f5;display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--muted);font-weight:600}
   .card .foot .share{background:none;border:0;padding:2px 4px;font-size:14px;color:var(--muted);border-radius:6px}
   .card .foot .share:hover{background:#f2f4f7;color:var(--red)}
-  .ph{width:100%;height:100%;display:grid;place-items:center;color:rgba(255,255,255,.55);font-size:24px;font-weight:900}
+  .ph{position:absolute;inset:0;width:100%;height:100%;display:flex;flex-direction:column;justify-content:space-between;gap:6px;padding:12px;color:#fff;overflow:hidden;font-size:12px;font-weight:800}
+  .ph .ph-brand{font-size:9px;letter-spacing:1px;opacity:.78;text-transform:uppercase}
+  .ph .ph-category{align-self:flex-start;padding:3px 7px;border:1px solid rgba(255,255,255,.38);border-radius:999px;background:rgba(0,0,0,.14);font-size:9px}
+  .ph strong{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;text-shadow:0 1px 8px rgba(0,0,0,.24);font-size:clamp(12px,1.2vw,17px);line-height:1.25}
+  .ph .ph-icon{position:absolute;right:7px;bottom:5px;font-size:24px;opacity:.22;pointer-events:none}
+  .hero .ph{padding:24px;gap:10px;z-index:0}
+  .hero .ph strong{font-size:clamp(18px,2.2vw,28px);max-width:92%}
   .center{text-align:center;padding:30px 0}
   .btn{border:1px solid var(--line);background:#fff;border-radius:999px;padding:11px 26px;font-size:14px;font-weight:700;color:var(--ink);transition:.15s}
   .btn:hover{border-color:var(--red);color:var(--red)}.btn:disabled{opacity:.5;cursor:default}
@@ -4397,14 +4422,21 @@ ${settings.adsenseHead || ''}
   .widget h4 .bar{width:3px;height:15px;background:var(--red);border-radius:2px}
   .src-list{display:flex;flex-wrap:wrap;gap:7px}
   .src-chip{font-size:11.5px;font-weight:600;color:var(--ink2);background:#f4f5f7;border:1px solid var(--line);padding:4px 9px;border-radius:999px}
-  .adbox{background:#fff;border:1px dashed #d5d9e0;border-radius:12px;padding:10px;margin:20px 0;text-align:center;min-height:60px;overflow:hidden}
-  .adbox .lbl{font-size:9.5px;color:#9ca3af;letter-spacing:1px;text-transform:uppercase;margin-bottom:4px}
+  .adbox{background:#fff;border:1px dashed #d5d9e0;border-radius:12px;padding:10px;margin:20px 0;text-align:center;min-height:60px;overflow:hidden;position:relative;isolation:isolate;z-index:0}
+  .adbox .lbl{font-size:9.5px;color:#9ca3af;letter-spacing:1px;text-transform:uppercase;margin-bottom:4px;position:relative;z-index:1}
+  .adbox>iframe{position:relative;z-index:2;max-width:100%}
+  .adbox .ad-fallback{position:relative;z-index:1;pointer-events:none}
   .modal{position:fixed;inset:0;background:rgba(10,12,16,.6);backdrop-filter:blur(3px);z-index:100;display:none;align-items:center;justify-content:center;padding:18px}
   .modal.show{display:flex}
   .modal-box{background:#fff;border-radius:16px;max-width:640px;width:100%;max-height:88vh;overflow:auto;box-shadow:0 24px 60px rgba(0,0,0,.3)}
   .modal-box .top{position:relative}
-  .modal-box .top img{width:100%;aspect-ratio:16/9;object-fit:cover;background:#eceef1}
-  .modal-box .close{position:absolute;top:12px;right:12px;width:34px;height:34px;border-radius:50%;border:0;background:rgba(0,0,0,.55);color:#fff;font-size:18px;display:grid;place-items:center}
+  .modal-box .top img{width:100%;aspect-ratio:16/9;object-fit:cover;background:#eceef1;position:relative;z-index:1}
+  .modal-box .modal-thumb-fallback{width:100%;aspect-ratio:16/9;display:flex;flex-direction:column;justify-content:space-between;gap:10px;padding:clamp(16px,4vw,28px);color:#fff;overflow:hidden}
+  .modal-box .modal-thumb-fallback[hidden]{display:none!important}
+  .modal-box .modal-thumb-fallback .cover-brand{font-size:11px;font-weight:900;letter-spacing:1.4px;opacity:.8}
+  .modal-box .modal-thumb-fallback .cover-category{align-self:flex-start;padding:5px 10px;border:1px solid rgba(255,255,255,.4);border-radius:999px;background:rgba(0,0,0,.12);font-size:12px;font-weight:800}
+  .modal-box .modal-thumb-fallback strong{display:block;max-width:92%;font-size:clamp(18px,3vw,28px);line-height:1.25;text-shadow:0 2px 12px rgba(0,0,0,.3)}
+  .modal-box .close{position:absolute;top:12px;right:12px;z-index:3;width:34px;height:34px;border-radius:50%;border:0;background:rgba(0,0,0,.55);color:#fff;font-size:18px;display:grid;place-items:center}
   .modal-box .content{padding:20px 22px 24px}
   .modal-box h2{margin:8px 0 10px;font-size:21px;line-height:1.35;font-weight:800}
   .modal-box .meta{font-size:12.5px;color:var(--muted);font-weight:600;margin-bottom:12px}
@@ -4516,7 +4548,7 @@ ${settings.adsenseHead || ''}
 
 <div class="modal" id="modal">
   <div class="modal-box">
-    <div class="top"><img id="mImg" alt=""><button class="close" id="mClose">✕</button></div>
+    <div class="top"><div id="mImgFallback" class="modal-thumb-fallback" hidden></div><img id="mImg" alt=""><button class="close" id="mClose">✕</button></div>
     <div class="content">
       <span class="pill" id="mTag">खबर</span>
       <h2 id="mTitle"></h2>
@@ -4550,9 +4582,10 @@ ${settings.adsenseHead || ''}
   function catLabel(id){for(var i=0;i<CATS.length;i++)if(CATS[i].id===id)return CATS[i].label;return "खबर"}
   function articleCatLabel(a){var ids=Array.isArray(a.categories)?a.categories:[a.category];var labels=ids.map(catLabel);return Array.from(new Set(labels)).join(' · ')||catLabel(a.category)}
   function proxyImg(u){return u?(u.indexOf("/media/")===0?u:"/imgproxy?u="+encodeURIComponent(u)):""}
-  function imgTag(a){var style=gradFor(a.id||a.title||"x");
-    if(a.image)return '<img loading="lazy" src="'+esc(proxyImg(a.image))+'" alt="" onerror="this.onerror=null;this.parentNode.innerHTML=&quot;<div class=\\'ph\\' style=\\''+style+'\\'>📰</div>&quot;">';
-    return '<div class="ph" style="background:'+style+'">📰</div>'}
+  function imgTag(a){var style=gradFor(a.id||a.title||"x"),title=esc(String(a.title||"खबर").slice(0,100)),category=esc(articleCatLabel(a));
+    var fallback='<div class="ph" style="background:'+style+'"><span class="ph-brand">📰 NEWS UDDAN</span><span class="ph-category">'+category+'</span><strong>'+title+'</strong><span class="ph-icon">✦</span></div>';
+    if(a.image)return fallback+'<img loading="lazy" src="'+esc(proxyImg(a.image))+'" alt="'+title+'" onerror="this.remove()">';
+    return fallback}
   function toast(m){toastEl.textContent=m;toastEl.classList.add("show");clearTimeout(toastEl._t);toastEl._t=setTimeout(function(){toastEl.classList.remove("show")},2200)}
 
   // copy-link buttons (data-copy)
@@ -4622,11 +4655,15 @@ ${settings.adsenseHead || ''}
   function openModal(a){
     if(!a)return;
     var style=gradFor(a.id||a.title||"x");
-    var img=$("mImg");
-    img.onerror=function(){this.onerror=null;this.style.display="none";this.parentNode.style.background=style;this.parentNode.style.minHeight="170px"};
+    var img=$("mImg"),fallback=$("mImgFallback");
+    var colors=style.match(/#[0-9a-f]{6}/ig)||["#d92027","#f46b45"];
+    fallback.style.background="linear-gradient(135deg,"+colors[0]+","+(colors[1]||colors[0])+")";
+    fallback.innerHTML='<span class="cover-brand">📰 NEWS UDDAN</span><span class="cover-category">'+esc(articleCatLabel(a))+'</span><strong>'+esc(String(a.title||"खबर").slice(0,110))+'</strong>';
+    fallback.hidden=true;
+    img.onerror=function(){this.onerror=null;this.style.display="none";fallback.hidden=false};
     img.style.minHeight="";
     if(a.image){img.style.display="";img.src=proxyImg(a.image);img.alt=a.title}
-    else{img.style.display="none";img.parentNode.style.background=style}
+    else{img.style.display="none";fallback.hidden=false}
     $("mTag").textContent=a.own?"⭐ आपकी खबर":articleCatLabel(a);
     $("mTag").className="pill"+(a.own?" own":"");
     $("mTitle").textContent=a.title||"";
