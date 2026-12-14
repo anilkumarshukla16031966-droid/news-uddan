@@ -1,0 +1,255 @@
+'use strict';
+// News Uddan media storage. Deliberately disabled unless a persistent mount and quota
+// are explicitly configured in the service environment.
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { Transform } = require('stream');
+const { pipeline } = require('stream/promises');
+
+const ROOT = process.env.MEDIA_DIR ? path.resolve(process.env.MEDIA_DIR) : '';
+const ENABLED = process.env.MEDIA_ENABLED === '1' && !!ROOT;
+function positiveInteger(value, fallback) {
+  const n = Number(value);
+  return Number.isSafeInteger(n) && n > 0 ? n : fallback;
+}
+const MAX_TOTAL_BYTES = positiveInteger(process.env.MEDIA_MAX_BYTES, 0);
+const MAX_VIDEO_BYTES = positiveInteger(process.env.MEDIA_MAX_VIDEO_BYTES, 150 * 1024 * 1024);
+const MAX_IMAGE_BYTES = positiveInteger(process.env.MEDIA_MAX_IMAGE_BYTES, 10 * 1024 * 1024);
+const DAILY_VIDEO_LIMIT = Math.min(3, positiveInteger(process.env.MEDIA_DAILY_VIDEO_LIMIT, 3));
+const MANIFEST_PATH = ROOT ? path.join(ROOT, 'media-manifest.json') : '';
+
+class MediaError extends Error {
+  constructor(statusCode, message) { super(message); this.statusCode = statusCode; }
+}
+
+function istDay(ts = Date.now()) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(new Date(ts));
+  const p = Object.fromEntries(parts.map((x) => [x.type, x.value]));
+  return `${p.year}-${p.month}-${p.day}`;
+}
+function ensureEnabled() {
+  if (!ENABLED) throw new MediaError(503, 'Video storage is disabled. Configure MEDIA_ENABLED, MEDIA_DIR and MEDIA_MAX_BYTES first.');
+  if (!MAX_TOTAL_BYTES) throw new MediaError(503, 'Set MEDIA_MAX_BYTES to a safe value before enabling uploads.');
+}
+async function ensureDir() {
+  ensureEnabled();
+  await fs.promises.mkdir(ROOT, { recursive: true });
+}
+async function readManifest() {
+  await ensureDir();
+  try {
+    const data = JSON.parse(await fs.promises.readFile(MANIFEST_PATH, 'utf8'));
+    return Array.isArray(data.items) ? data.items.filter((x) => x && /^[a-f0-9]{32}$/.test(x.id) && /^[a-f0-9]{32}\.(?:mp4|webm|jpg|png|webp)$/.test(x.filename || '') && ['video','thumbnail'].includes(x.kind)) : [];
+  } catch { return []; }
+}
+async function saveManifest(items) {
+  const temp = MANIFEST_PATH + '.' + crypto.randomBytes(6).toString('hex') + '.tmp';
+  await fs.promises.writeFile(temp, JSON.stringify({ version: 1, items }, null, 2), { mode: 0o600 });
+  await fs.promises.rename(temp, MANIFEST_PATH);
+}
+async function diskStats() {
+  if (!ENABLED) return { totalBytes: 0, freeBytes: 0 };
+  try {
+    const s = await fs.promises.statfs(ROOT);
+    const unit = Number(s.bsize || s.frsize || 1);
+    return { totalBytes: Number(s.blocks) * unit, freeBytes: Number(s.bavail) * unit };
+  } catch { return { totalBytes: 0, freeBytes: 0 }; }
+}
+async function entryBytes(entry) {
+  if (!entry.available) return 0;
+  try { return (await fs.promises.stat(path.join(ROOT, entry.filename))).size; }
+  catch { return 0; }
+}
+async function usage(items) {
+  let n = 0;
+  for (const entry of items) n += await entryBytes(entry);
+  return n;
+}
+function reserveBytes(totalBytes) {
+  const configured = Number(process.env.MEDIA_RESERVE_BYTES || 0);
+  if (configured > 0) return configured;
+  return Math.max(512 * 1024 * 1024, Math.ceil(totalBytes * 0.10));
+}
+async function pruneOne(items, referencedIds) {
+  const videos = items
+    .filter((x) => x.available && x.kind === 'video')
+    .sort((a, b) => a.createdAt - b.createdAt);
+  if (!videos.length) return false;
+  // Prefer unreferenced files, but if space is still insufficient the oldest video
+  // may be removed. Article JSON is never touched; only files inside MEDIA_DIR are eligible.
+  const candidate = videos.find((x) => !referencedIds.has(x.id)) || videos[0];
+  try {
+    await fs.promises.unlink(path.join(ROOT, candidate.filename));
+    candidate.available = false;
+    candidate.deletedAt = Date.now();
+    await saveManifest(items);
+    console.log(`[media] removed oldest video ${candidate.id} to stay within configured storage limits`);
+    return true;
+  } catch (e) {
+    if (e.code === 'ENOENT') {
+      candidate.available = false;
+      candidate.deletedAt = Date.now();
+      await saveManifest(items);
+      return true;
+    }
+    return false;
+  }
+}
+async function makeRoom(items, incomingBytes, referencedIds, pendingOnDisk = false) {
+  const disk = await diskStats();
+  const reserve = reserveBytes(disk.totalBytes);
+  let currentUsed = await usage(items);
+  let neededFree = Math.max(0, reserve + (pendingOnDisk ? 0 : incomingBytes) - disk.freeBytes);
+  let quotaExcess = Math.max(0, currentUsed + incomingBytes - MAX_TOTAL_BYTES);
+  let freed = 0;
+  while ((quotaExcess > 0 || neededFree > 0) && await pruneOne(items, referencedIds)) {
+    const nextUsed = await usage(items);
+    freed += Math.max(0, currentUsed - nextUsed);
+    currentUsed = nextUsed;
+    quotaExcess = Math.max(0, currentUsed + incomingBytes - MAX_TOTAL_BYTES);
+    const latest = await diskStats();
+    neededFree = Math.max(0, reserve + (pendingOnDisk ? 0 : incomingBytes) - latest.freeBytes);
+  }
+  if (currentUsed + incomingBytes > MAX_TOTAL_BYTES) {
+    throw new MediaError(507, 'Storage quota is full and no more video files can be safely removed.');
+  }
+  const after = await diskStats();
+  if (after.totalBytes && after.freeBytes < reserve + (pendingOnDisk ? 0 : incomingBytes)) {
+    throw new MediaError(507, 'Not enough free disk space; upload stopped to protect the service.');
+  }
+  return { freedBytes: freed, usedBytes: currentUsed };
+}
+function detectFile(bytes, kind) {
+  if (kind === 'video') {
+    if (bytes.length >= 12 && bytes.toString('ascii', 4, 8) === 'ftyp') return { mime: 'video/mp4', ext: '.mp4' };
+    if (bytes.length >= 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) return { mime: 'video/webm', ext: '.webm' };
+    throw new MediaError(415, 'Only MP4 or WebM video files are accepted.');
+  }
+  if (kind === 'thumbnail') {
+    if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return { mime: 'image/jpeg', ext: '.jpg' };
+    if (bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return { mime: 'image/png', ext: '.png' };
+    if (bytes.length >= 12 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP') return { mime: 'image/webp', ext: '.webp' };
+    throw new MediaError(415, 'Thumbnail must be JPEG, PNG or WebP.');
+  }
+  throw new MediaError(400, 'Unknown media type.');
+}
+function publicEntry(x) {
+  return { id: x.id, kind: x.kind, mime: x.mime, bytes: x.bytes, createdAt: x.createdAt,
+    url: x.available ? `/media/${x.id}` : '', available: !!x.available, deletedAt: x.deletedAt || null };
+}
+
+async function upload(req, kind, referencedIds = []) {
+  ensureEnabled();
+  if (!['video', 'thumbnail'].includes(kind)) throw new MediaError(400, 'Choose video or thumbnail.');
+  const maxFile = kind === 'video' ? MAX_VIDEO_BYTES : MAX_IMAGE_BYTES;
+  const contentLength = Number(req.headers['content-length'] || 0);
+  if (contentLength > maxFile) throw new MediaError(413, `File is larger than the ${Math.round(maxFile / 1024 / 1024)} MB per-file limit.`);
+  const items = await readManifest();
+  const refs = new Set(referencedIds);
+  const dailyCount = items.filter((x) => x.kind === 'video' && istDay(x.createdAt) === istDay()).length;
+  if (kind === 'video' && dailyCount >= DAILY_VIDEO_LIMIT) throw new MediaError(429, `Daily video upload limit reached (${DAILY_VIDEO_LIMIT}).`);
+  if (contentLength > 0) {
+    // Do not prune anything before the uploaded file has passed its type/integrity checks.
+    // The configured media quota must leave enough physical headroom for one temporary upload.
+    const disk = await diskStats();
+    if (disk.totalBytes && disk.freeBytes < contentLength) throw new MediaError(507, 'Not enough free disk space for this upload; no existing media was removed.');
+  }
+
+  const id = crypto.randomBytes(16).toString('hex');
+  const tempName = `.upload-${id}.tmp`;
+  const tempPath = path.join(ROOT, tempName);
+  let bytes = 0;
+  const limiter = new Transform({
+    transform(chunk, enc, cb) {
+      bytes += chunk.length;
+      if (bytes > maxFile) return cb(new MediaError(413, 'File exceeds the per-file upload limit.'));
+      cb(null, chunk);
+    },
+  });
+  try {
+    await pipeline(req, limiter, fs.createWriteStream(tempPath, { flags: 'wx', mode: 0o600 }));
+    if (!bytes) throw new MediaError(400, 'Empty file.');
+    if (contentLength && bytes !== contentLength) throw new MediaError(400, 'Upload was incomplete. Please retry.');
+    const fd = await fs.promises.open(tempPath, 'r');
+    const head = Buffer.alloc(Math.min(32, bytes));
+    await fd.read(head, 0, head.length, 0);
+    await fd.close();
+    const detected = detectFile(head, kind);
+    // The temporary file is already consuming disk space; reserve space check is adjusted.
+    await makeRoom(items, bytes, refs, true);
+    const filename = `${id}${detected.ext}`;
+    const finalPath = path.join(ROOT, filename);
+    await fs.promises.rename(tempPath, finalPath);
+    const entry = { id, filename, kind, mime: detected.mime, bytes, createdAt: Date.now(), available: true };
+    items.push(entry);
+    try { await saveManifest(items); }
+    catch (e) { try { await fs.promises.unlink(finalPath); } catch {} throw e; }
+    return { ...publicEntry(entry), storage: await status() };
+  } catch (e) {
+    try { await fs.promises.unlink(tempPath); } catch {}
+    if (e instanceof MediaError) throw e;
+    throw new MediaError(400, `Upload failed: ${String(e.message || e).slice(0, 120)}`);
+  }
+}
+
+async function status() {
+  const disk = await diskStats();
+  let items = [];
+  if (ENABLED) { try { items = await readManifest(); } catch {} }
+  const usedBytes = ENABLED ? await usage(items) : 0;
+  const dailyVideos = items.filter((x) => x.kind === 'video' && istDay(x.createdAt) === istDay()).length;
+  let reason = '';
+  if (!process.env.MEDIA_DIR) reason = 'MEDIA_DIR is not set';
+  else if (process.env.MEDIA_ENABLED !== '1') reason = 'MEDIA_ENABLED is not 1';
+  else if (!MAX_TOTAL_BYTES) reason = 'MEDIA_MAX_BYTES is not set';
+  return {
+    enabled: ENABLED && MAX_TOTAL_BYTES > 0, reason, mountPath: ROOT || null,
+    usedBytes, maxBytes: MAX_TOTAL_BYTES, freeBytes: disk.freeBytes, diskBytes: disk.totalBytes,
+    videoCount: items.filter((x) => x.available && x.kind === 'video').length,
+    thumbnailCount: items.filter((x) => x.available && x.kind === 'thumbnail').length,
+    videosUploadedToday: dailyVideos, dailyVideoLimit: DAILY_VIDEO_LIMIT,
+    maxVideoBytes: MAX_VIDEO_BYTES, reserveBytes: reserveBytes(disk.totalBytes),
+  };
+}
+async function list() {
+  const items = ENABLED ? await readManifest() : [];
+  return items.slice().sort((a, b) => b.createdAt - a.createdAt).map(publicEntry);
+}
+async function send(req, res, id) {
+  if (!['GET','HEAD'].includes(req.method)) { res.writeHead(405, { Allow: 'GET, HEAD' }); return res.end(); }
+  if (!ENABLED || !MAX_TOTAL_BYTES) { res.writeHead(404); return res.end('Not found'); }
+  if (!/^[a-f0-9]{32}$/.test(id)) { res.writeHead(404); return res.end('Not found'); }
+  let entry;
+  try { entry = (await readManifest()).find((x) => x.id === id && x.available); } catch {}
+  if (!entry) { res.writeHead(404); return res.end('Not found'); }
+  const filePath = path.join(ROOT, entry.filename);
+  let stat;
+  try { stat = await fs.promises.stat(filePath); } catch { res.writeHead(404); return res.end('Not found'); }
+  const headers = {
+    'Content-Type': entry.mime, 'Accept-Ranges': 'bytes', 'X-Content-Type-Options': 'nosniff',
+    'Cache-Control': 'public, max-age=86400', 'Content-Disposition': 'inline',
+  };
+  const range = req.headers.range;
+  if (range) {
+    const m = String(range).match(/^bytes=(\d*)-(\d*)$/);
+    if (!m) { res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` }); return res.end(); }
+    let start = m[1] ? Number(m[1]) : Math.max(0, stat.size - Number(m[2]));
+    let end = m[2] && m[1] ? Number(m[2]) : stat.size - 1;
+    if (start > end || start >= stat.size) { res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` }); return res.end(); }
+    end = Math.min(end, stat.size - 1);
+    headers['Content-Range'] = `bytes ${start}-${end}/${stat.size}`;
+    headers['Content-Length'] = end - start + 1;
+    res.writeHead(206, headers);
+    if (req.method === 'HEAD') return res.end();
+    return fs.createReadStream(filePath, { start, end }).pipe(res);
+  }
+  headers['Content-Length'] = stat.size;
+  res.writeHead(200, headers);
+  if (req.method === 'HEAD') return res.end();
+  return fs.createReadStream(filePath).pipe(res);
+}
+
+module.exports = { MediaError, enabled: () => ENABLED && MAX_TOTAL_BYTES > 0, upload, status, list, send };

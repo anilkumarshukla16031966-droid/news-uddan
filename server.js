@@ -18,6 +18,7 @@ const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const mediaStore = require('./media-store');
 
 const PORT = process.env.PORT || 3000;
 const REFRESH_MS = 3 * 60 * 1000;
@@ -92,6 +93,9 @@ const CATEGORIES = {
   trending:   { label: '🔥 ट्रेंडिंग' },
   top:        { label: 'टॉप न्यूज़' },
   lucknow:    { label: 'लखनऊ-यूपी' },
+  amethi:     { label: 'अमेठी' },
+  rajya:      { label: 'राज्य' },
+  krishi:     { label: 'कृषि' },
   desh:       { label: 'देश' },
   duniya:     { label: 'दुनिया' },
   business:   { label: 'बिज़नेस' },
@@ -99,6 +103,62 @@ const CATEGORIES = {
   manoranjan: { label: 'मनोरंजन' },
   tech:       { label: 'टेक्नोलॉजी' },
 };
+
+// State filter uses stable slugs so Hindi/English labels do not affect URLs or storage.
+const STATES = [
+  ['andhra-pradesh','आंध्र प्रदेश','Andhra Pradesh'], ['arunachal-pradesh','अरुणाचल प्रदेश','Arunachal Pradesh'],
+  ['assam','असम','Assam'], ['bihar','बिहार','Bihar'], ['chhattisgarh','छत्तीसगढ़','Chhattisgarh'],
+  ['goa','गोवा','Goa'], ['gujarat','गुजरात','Gujarat'], ['haryana','हरियाणा','Haryana'],
+  ['himachal-pradesh','हिमाचल प्रदेश','Himachal Pradesh'], ['jharkhand','झारखंड','Jharkhand'],
+  ['karnataka','कर्नाटक','Karnataka'], ['kerala','केरल','Kerala'], ['madhya-pradesh','मध्य प्रदेश','Madhya Pradesh'],
+  ['maharashtra','महाराष्ट्र','Maharashtra'], ['manipur','मणिपुर','Manipur'], ['meghalaya','मेघालय','Meghalaya'],
+  ['mizoram','मिजोरम','Mizoram'], ['nagaland','नागालैंड','Nagaland'], ['odisha','ओडिशा','Odisha'],
+  ['punjab','पंजाब','Punjab'], ['rajasthan','राजस्थान','Rajasthan'], ['sikkim','सिक्किम','Sikkim'],
+  ['tamil-nadu','तमिलनाडु','Tamil Nadu'], ['telangana','तेलंगाना','Telangana'], ['tripura','त्रिपुरा','Tripura'],
+  ['uttar-pradesh','उत्तर प्रदेश','Uttar Pradesh'], ['uttarakhand','उत्तराखंड','Uttarakhand'],
+  ['west-bengal','पश्चिम बंगाल','West Bengal'],
+  ['andaman-nicobar','अंडमान और निकोबार द्वीपसमूह','Andaman and Nicobar Islands'],
+  ['chandigarh','चंडीगढ़','Chandigarh'],
+  ['dadra-nagar-haveli-daman-diu','दादरा और नगर हवेली और दमन और दीव','Dadra and Nagar Haveli and Daman and Diu'],
+  ['delhi','दिल्ली','Delhi'], ['jammu-kashmir','जम्मू और कश्मीर','Jammu and Kashmir'],
+  ['ladakh','लद्दाख','Ladakh'], ['lakshadweep','लक्षद्वीप','Lakshadweep'], ['puducherry','पुदुचेरी','Puducherry'],
+];
+const STATE_IDS = new Set(STATES.map((x) => x[0]));
+const BYLINES = ['News Uddan Team', 'Siddhivinayak Reporting'];
+function normalizeState(value = '') {
+  const v = String(value || '').trim().toLowerCase();
+  return STATE_IDS.has(v) ? v : '';
+}
+function stateSelectOptions(selected = '') {
+  return `<option value="">राज्य चुनें</option>${STATES.map(([id, hi, en]) => `<option value="${id}"${id === selected ? ' selected' : ''}>${hi} / ${en}</option>`).join('')}`;
+}
+function cleanHttpUrl(value = '') {
+  try {
+    const u = new URL(String(value || '').trim());
+    if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password) return '';
+    return u.toString();
+  } catch { return ''; }
+}
+function cleanImageUrl(value = '') {
+  const v = String(value || '').trim();
+  if (/^\/media\/[a-f0-9]{32}$/.test(v)) return v;
+  return cleanHttpUrl(v);
+}
+function cleanVideoUrl(value = '') {
+  const v = String(value || '').trim();
+  if (/^\/media\/[a-f0-9]{32}$/.test(v)) return v;
+  try {
+    const u = new URL(v);
+    const host = u.hostname.toLowerCase();
+    const allowed = ['youtube.com','www.youtube.com','m.youtube.com','youtu.be','youtube-nocookie.com','www.youtube-nocookie.com','vimeo.com','www.vimeo.com','player.vimeo.com'];
+    return u.protocol === 'https:' && allowed.includes(host) ? u.toString() : '';
+  } catch { return ''; }
+}
+function publicImageUrl(value = '') {
+  const v = cleanImageUrl(value);
+  if (!v) return '';
+  return v.startsWith('/media/') ? v : `/imgproxy?u=${encodeURIComponent(v)}`;
+}
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -181,7 +241,23 @@ function sanitizeArticle(a) {
   let title = cleanText(a.title);
   if (!a.own) title = stripSourceTags(title) || title;
   const out = { ...a, title, desc: cleanMultiline(a.desc || '') };
-  // Khabar ka source naam user ko nahi dikhana — sirf apni khabron par site ka naam.
+  // Reporting credit is a byline only. Names of people in the actual report are preserved.
+  out.byline = BYLINES.includes(a.byline) ? a.byline : 'News Uddan Team';
+  out.state = normalizeState(a.state);
+  out.district = cleanText(a.district || '').slice(0, 80);
+  out.locality = cleanText(a.locality || '').slice(0, 100);
+  out.sourceUrl = cleanHttpUrl(a.sourceUrl || '');
+  out.videoUrl = cleanVideoUrl(a.videoUrl || '');
+  if (a.image) out.image = cleanImageUrl(a.image);
+  if (a.translations && typeof a.translations === 'object') {
+    const en = a.translations.en || {};
+    const aw = a.translations.aw || {};
+    out.translations = {
+      en: { title: cleanText(en.title || '').slice(0, 200), desc: cleanMultiline(en.desc || '').slice(0, 12000) },
+      aw: { title: cleanText(aw.title || '').slice(0, 200), desc: cleanMultiline(aw.desc || '').slice(0, 12000) },
+    };
+  }
+  // Keep the existing displayed publisher behavior; official/source links are shown separately.
   out.source = SITE_NAME;
   return out;
 }
@@ -2374,6 +2450,7 @@ function listResponse(query) {
   const page = Math.max(1, parseInt(query.get('page') || '1', 10));
   const perPage = Math.min(60, Math.max(1, parseInt(query.get('perPage') || '24', 10)));
   const category = query.get('category') || '';
+  const stateCode = normalizeState(query.get('state') || '');
   const q = (query.get('q') || '').trim().toLowerCase();
 
   let list = allArticles();
@@ -2389,10 +2466,12 @@ function listResponse(query) {
     };
   }
   if (category && CATEGORIES[category]) list = list.filter((a) => a.category === category);
+  if (stateCode) list = list.filter((a) => normalizeState(a.state) === stateCode);
   if (q) {
     list = list.filter((a) =>
       (a.title || '').toLowerCase().includes(q) ||
       (a.desc || '').toLowerCase().includes(q) ||
+      JSON.stringify(a.translations || {}).toLowerCase().includes(q) ||
       (a.source || '').toLowerCase().includes(q));
   }
   list = dedupeTitles(list);
@@ -2612,6 +2691,44 @@ function parseForm(body) {
 // ---------------------------------------------------------------------------
 // Article page (SEO ke liye — Google isko index karega, share bhi isi par hoga)
 // ---------------------------------------------------------------------------
+function articleLanguageEntries(a) {
+  const out = [{ id: 'hi', htmlLang: 'hi', label: 'हिन्दी', title: a.title, desc: a.desc || '' }];
+  const tr = a.translations && typeof a.translations === 'object' ? a.translations : {};
+  if (tr.en && cleanText(tr.en.title) && cleanMultiline(tr.en.desc)) {
+    out.push({ id: 'en', htmlLang: 'en', label: 'English', title: cleanText(tr.en.title), desc: cleanMultiline(tr.en.desc) });
+  }
+  if (tr.aw && cleanText(tr.aw.title) && cleanMultiline(tr.aw.desc)) {
+    out.push({ id: 'aw', htmlLang: 'awa', label: 'अवधी', title: cleanText(tr.aw.title), desc: cleanMultiline(tr.aw.desc) });
+  }
+  return out;
+}
+function articleLocationLabel(a) {
+  const state = STATES.find((x) => x[0] === normalizeState(a.state));
+  return [a.locality, a.district, state && state[1]].filter(Boolean).join(' · ');
+}
+function renderArticleVideo(a, posterUrl) {
+  const v = cleanVideoUrl(a.videoUrl || '');
+  if (!v) return '';
+  if (v.startsWith('/media/')) {
+    const poster = a.image ? ` poster="${esc(publicImageUrl(a.image))}"` : '';
+    return `<div class="video-frame"><video controls playsinline preload="metadata"${poster}><source src="${esc(v)}">आपका ब्राउज़र वीडियो नहीं चला पा रहा।</video></div>`;
+  }
+  let u;
+  try { u = new URL(v); } catch { return ''; }
+  const host = u.hostname.toLowerCase();
+  let embed = '';
+  if (['youtube.com','www.youtube.com','m.youtube.com','youtube-nocookie.com','www.youtube-nocookie.com'].includes(host)) {
+    const id = u.searchParams.get('v') || ((u.pathname.match(/\/(?:embed|shorts)\/([A-Za-z0-9_-]{6,20})/) || [])[1]);
+    if (id && /^[A-Za-z0-9_-]{6,20}$/.test(id)) embed = `https://www.youtube-nocookie.com/embed/${id}`;
+  } else if (host === 'youtu.be') {
+    const id = u.pathname.slice(1).split('/')[0];
+    if (/^[A-Za-z0-9_-]{6,20}$/.test(id)) embed = `https://www.youtube-nocookie.com/embed/${id}`;
+  } else if (host === 'vimeo.com' || host === 'www.vimeo.com' || host === 'player.vimeo.com') {
+    const id = (u.pathname.match(/\/(?:video\/)?(\d{5,15})/) || [])[1];
+    if (id) embed = `https://player.vimeo.com/video/${id}`;
+  }
+  return embed ? `<div class="video-frame"><iframe src="${esc(embed)}" title="News Uddan video" loading="lazy" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe></div>` : '';
+}
 function paragraphs(text, withAd = false) {
   const list = String(text)
     .split(/\n{2,}/)
@@ -2627,11 +2744,16 @@ function paragraphs(text, withAd = false) {
 }
 
 function articlePage(a) {
+  a = sanitizeArticle(a);
   const url = `${SITE_URL}/news/${encodeURIComponent(a.id)}`;
   // RSS khabren = duplicate content -> noindex. Sirf apni khabren index hongi.
   const robotsMeta = a.own ? 'index,follow' : 'noindex,follow';
-  const img = a.image ? `${SITE_URL}/imgproxy?u=${encodeURIComponent(a.image)}` : `${SITE_URL}/og.png`;
+  const img = a.image ? (a.image.startsWith('/media/') ? `${SITE_URL}${a.image}` : `${SITE_URL}/imgproxy?u=${encodeURIComponent(a.image)}`) : `${SITE_URL}/og.png`;
   const desc = (a.desc || a.title || '').slice(0, 160);
+  const languages = articleLanguageEntries(a);
+  const byline = BYLINES.includes(a.byline) ? a.byline : 'News Uddan Team';
+  const locationLabel = articleLocationLabel(a);
+  const videoHtml = renderArticleVideo(a, img);
   const ld = {
     '@context': 'https://schema.org',
     '@type': 'NewsArticle',
@@ -2639,7 +2761,8 @@ function articlePage(a) {
     image: [img],
     datePublished: new Date(a.ts).toISOString(),
     dateModified: new Date(a.ts).toISOString(),
-    author: { '@type': 'Organization', name: SITE_NAME },
+    author: { '@type': 'Organization', name: byline },
+    inLanguage: languages.map((x) => x.htmlLang),
     publisher: { '@type': 'Organization', name: SITE_NAME, logo: { '@type': 'ImageObject', url: `${SITE_URL}/og.png` } },
     mainEntityOfPage: { '@type': 'WebPage', '@id': url },
     description: desc,
@@ -2694,6 +2817,12 @@ ${settings.adsenseClient ? `<meta name="google-adsense-account" content="${esc(s
   .meta{color:#6b7280;font-size:13.5px;font-weight:600;padding-bottom:14px;border-bottom:1px solid #f1f2f5;margin-bottom:18px}
   .desc{font-size:17px;color:#3d4048;margin:0 0 22px;line-height:1.85}
   .desc p{margin:0 0 16px}
+  .video-frame{position:relative;width:100%;aspect-ratio:16/9;background:#101318;border-radius:12px;overflow:hidden;margin:16px 0 20px}
+  .video-frame video,.video-frame iframe{width:100%;height:100%;display:block;border:0}
+  .language-switch{display:flex;gap:8px;flex-wrap:wrap;margin:18px 0 12px}
+  .language-switch button{border:1px solid #dfe2e8;background:#fff;border-radius:999px;padding:8px 14px;font-weight:700;color:#3d4048;cursor:pointer}
+  .language-switch button.active{background:#d92027;color:#fff;border-color:#d92027}
+  .language-pane[hidden]{display:none!important}
   .desc p:last-child{margin-bottom:0}
   .desc h3{font-size:19px;margin:26px 0 10px;font-weight:800;color:#15161a}
   .share{display:flex;flex-wrap:wrap;gap:9px;margin:22px 0}
@@ -2716,13 +2845,15 @@ ${settings.adsenseClient ? `<meta name="google-adsense-account" content="${esc(s
 </div></header>
 <main><div class="wrap">
   <article class="card">
-    ${a.image ? `<div class="hero"><img src="/imgproxy?u=${encodeURIComponent(a.image)}" alt="${esc(a.title)}" onerror="this.parentNode.style.display='none'"></div>` : ''}
+    ${a.image ? `<div class="hero"><img src="${esc(publicImageUrl(a.image))}" alt="${esc(a.title)}" onerror="this.parentNode.style.display='none'"></div>` : ''}
     <div class="body">
       <span class="pill${a.own ? ' own' : ''}">${a.own ? 'आपकी खबर' : esc(CATEGORIES[a.category]?.label || 'खबर')}</span>
-      <h1>${esc(a.title)}</h1>
-      <div class="meta">${esc(a.own ? SITE_NAME : (SITE_NAME + ' · ' + (CATEGORIES[a.category]?.label || 'खबर')))} · ${new Date(a.ts).toLocaleString('hi-IN', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</div>
+      <h1 id="articleHeadline">${esc(a.title)}</h1>
+      <div class="meta">रिपोर्ट: <b>${esc(byline)}</b>${locationLabel ? ` · ${esc(locationLabel)}` : ''} · ${new Date(a.ts).toLocaleString('hi-IN', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' })}${a.sourceUrl ? `<br><a href="${esc(a.sourceUrl)}" target="_blank" rel="noopener nofollow">स्रोत / संदर्भ लिंक ↗</a>` : ''}</div>
       ${moneySlot('inArticle')}
-      <div class="desc">${paragraphs(a.desc || '', true)}</div>
+      ${videoHtml}
+      ${languages.length > 1 ? `<div class="language-switch" role="tablist" aria-label="भाषा चुनें">${languages.map((l, i) => `<button type="button" class="${i === 0 ? 'active' : ''}" data-lang-button="${l.id}" data-title="${esc(l.title)}" data-html-lang="${l.htmlLang}" role="tab" aria-selected="${i === 0 ? 'true' : 'false'}">${l.label}</button>`).join('')}</div>` : ''}
+      <div class="desc" id="articleText">${languages.map((l, i) => `<div class="language-pane" data-lang-pane="${l.id}"${i ? ' hidden' : ''}>${paragraphs(l.desc, languages.length === 1)}</div>`).join('')}</div>
       <div class="share">
         <a class="sbtn tg" target="_blank" rel="noopener" href="https://t.me/share/url?url=${shareUrl}&text=${shareText}">Telegram</a>
         <button class="sbtn cp" onclick="navigator.clipboard.writeText('${esc(url)}').then(()=>{this.textContent='✅ कॉपी हो गया'})">🔗 लिंक कॉपी</button>
@@ -2730,7 +2861,7 @@ ${settings.adsenseClient ? `<meta name="google-adsense-account" content="${esc(s
       <div style="margin:18px 0 6px">${moneySlot('bottom')}</div>
       <a class="cta" href="/">📰 और खबरें पढ़ें — News Uddan</a>
       ${a.own
-        ? `<p class="src">यह खबर <b>${esc(SITE_NAME)}</b> की अपनी रिपोर्ट है।</p>`
+        ? `<p class="src">यह सामग्री <b>${esc(SITE_NAME)}</b> पर प्रकाशित है। रिपोर्टिंग बायलाइन ऊपर दी गई है।</p>`
         : (settings.hideExternal !== '0'
             ? `<p class="src">यह खबर <b>${esc(SITE_NAME)}</b> पर पढ़ रहे हैं — और खबरें भी यहीं देखें।</p>`
             : `<p class="src">यह खबर ${esc(SITE_NAME)} पर संक्षेप में पढ़ रहे हैं${a.link && a.link !== '#' ? ` — <a href="${esc(a.link)}" target="_blank" rel="noopener nofollow">मूल खबर यहां पढ़ें ↗</a>` : ''}</p>`)}
@@ -2741,6 +2872,19 @@ ${settings.adsenseClient ? `<meta name="google-adsense-account" content="${esc(s
   © ${new Date().getFullYear()} ${SITE_NAME} — ${SITE_TAGLINE} · Made with ❤️ in Lucknow<br>
   <a href="/">होम</a> · <a href="/privacy">प्राइवेसी</a> · <a href="/dmca">कॉपीराइट</a> · <a href="/about">हमारे बारे में</a>
 </footer>
+<script>
+(function(){
+  var buttons=document.querySelectorAll('[data-lang-button]');
+  if(!buttons.length)return;
+  buttons.forEach(function(btn){btn.addEventListener('click',function(){
+    var lang=btn.getAttribute('data-lang-button');
+    document.querySelectorAll('[data-lang-pane]').forEach(function(p){p.hidden=p.getAttribute('data-lang-pane')!==lang});
+    buttons.forEach(function(b){var active=b===btn;b.classList.toggle('active',active);b.setAttribute('aria-selected',active?'true':'false')});
+    var h=document.getElementById('articleHeadline');if(h)h.textContent=btn.getAttribute('data-title')||'';
+    document.documentElement.lang=btn.getAttribute('data-html-lang')||'hi';
+  })});
+})();
+</script>
 </body>
 </html>`;
 }
@@ -2867,7 +3011,7 @@ function adminPage() {
   const trendMap = new Map(trendingList(200).map((a, i) => [a.id, { rank: i + 1, score: a.trendScore }]));
   const rows = own.map((a) => { const t = trendMap.get(a.id); return `
     <tr>
-      <td>${a.image ? `<img src="/imgproxy?u=${encodeURIComponent(a.image)}" style="width:52px;height:38px;object-fit:cover;border-radius:6px">` : '<span style="color:#6b7280">—</span>'}</td>
+      <td>${a.image ? `<img src="${esc(publicImageUrl(a.image))}" style="width:52px;height:38px;object-fit:cover;border-radius:6px">` : '<span style="color:#6b7280">—</span>'}</td>
       <td><b>${esc(a.title)}</b><div style="color:#6b7280;font-size:12px">${new Date(a.ts).toLocaleString('hi-IN')}</div></td>
       <td>${esc(CATEGORIES[a.category]?.label || a.category)}</td>
       <td>${t ? `<span class="mini" style="background:#fff1f0;color:#d92027;border-color:#ffd7d2">🔥 ${t.rank}</span> <span style="color:#6b7280;font-size:11px">${t.score}</span>` : '<span style="color:#9aa3b2;font-size:12px">—</span>'}</td>
@@ -2941,7 +3085,10 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
 .mini.del:hover{border-color:#dc2626;color:#dc2626}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:18px}
 .hint{font-size:12px;color:#6b7280;margin-top:4px}
-@media(max-width:760px){.kpi{grid-template-columns:1fr 1fr}.two,.grid{grid-template-columns:1fr}}
+.alert{display:none;background:#fff4e5;border:1px solid #f3d19c;color:#7a4b00;padding:11px 14px;border-radius:9px;font-size:13.5px;font-weight:700;margin-bottom:16px}
+.media-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.media-status{background:#f7f8fa;border:1px solid #e6e8ec;border-radius:9px;padding:11px 13px;margin-bottom:14px;font-size:13px;color:#3d4048}
+@media(max-width:760px){.kpi{grid-template-columns:1fr 1fr}.two,.grid,.media-grid{grid-template-columns:1fr}}
 </style></head>
 <body>
 <header><div class="bar">
@@ -2949,6 +3096,7 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
   <div><a href="/" target="_blank">साइट देखें ↗</a><a href="/admin/logout">लॉगआउट</a></div>
 </div></header>
 <div class="wrap">
+  <div id="formAlert" class="alert"></div>
 
   <div class="kpi">
     <div class="k"><div class="l">आज के विज़िटर</div><div class="n">${stats.today.visitors}</div><div class="s">${stats.today.views} page views</div></div>
@@ -3007,21 +3155,66 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
         <div class="f"><label>स्रोत</label>
           <input name="source" value="News Uddan" maxlength="60" readonly style="background:#f1f2f5;color:#6b7280"></div>
       </div>
-      <div class="f"><label>इमेज URL (optional)</label>
-        <input name="image" placeholder="https://..." maxlength="500">
-        <div class="hint">कोई भी photo ka direct link. Khali chhodo to gradient card banega.</div></div>
+      <div class="grid">
+        <div class="f"><label>राज्य (राज्य न्यूज़ के लिए ज़रूरी)</label>
+          <select name="state">${stateSelectOptions('uttar-pradesh')}</select></div>
+        <div class="f"><label>जिला</label>
+          <input name="district" placeholder="जैसे: अमेठी" maxlength="80"></div>
+      </div>
+      <div class="grid">
+        <div class="f"><label>इलाका / सड़क / ब्लॉक (अगर लागू हो)</label>
+          <input name="locality" placeholder="जैसे: गौरीगंज, जगदीशपुर, सड़क/मोहल्ला" maxlength="100"></div>
+        <div class="f"><label>रिपोर्टिंग बायलाइन</label>
+          <select name="byline">${BYLINES.map((x) => `<option value="${esc(x)}">${esc(x)}</option>`).join('')}</select></div>
+      </div>
+      <div class="f"><label>इमेज URL / स्थान की फोटो (optional)</label>
+        <input id="articleImage" name="image" placeholder="https://... या Admin से upload की हुई thumbnail URL" maxlength="500">
+        <div class="hint">स्थान की असली फोटो तभी लगाएँ जब उपयोग का अधिकार हो; upload की सुविधा नीचे है।</div></div>
       <div class="f"><label>खबर का विवरण * (अपने शब्दों में — 2-5 लाइन)</label>
         <textarea name="desc" required rows="14" style="min-height:280px;font-size:14.5px;line-height:1.7"
           placeholder="खबर अपने शब्दों में लिखें...&#10;&#10;Paragraph ke beech ek khali line chhodo — website par alag paragraph ban jayega.&#10;&#10;Sankhyatmak tathy (12,000 characters tak) bhi likh sakte ho."></textarea>
         <div class="hint" style="background:#fff8e6;border:1px solid #ffe0a3;color:#8a5a00;padding:9px 12px;border-radius:8px;margin-top:8px">
           ⚖️ <b>कॉपीराइट नियम:</b> किसी और की खबर का टेक्स्ट copy-paste <b>न</b> करें। तथ्य वही रखें, शब्द अपने लिखें।
-          <br>👤 <b>साइट की पहचान:</b> खबर News Uddan के नाम से ही छपेगी — अखबार/वेबसाइट का नाम नीचे-ऊपर नहीं दिखेगा।
+          <br>👤 <b>बायलाइन:</b> News Uddan Team / Siddhivinayak Reporting दिखेगी; तथ्य के लिए ज़रूरी व्यक्ति-नाम न हटाएँ और संदर्भ लिंक दें.
         </div></div>
-      <div class="f"><label>मूल स्रोत का लिंक (optional)</label>
+      <div class="f"><label>English headline और translation</label>
+        <input name="titleEn" placeholder="English headline" maxlength="200">
+        <textarea name="descEn" rows="5" placeholder="English version of the report"></textarea>
+        <div class="hint">अमेठी, कृषि और राज्य category में Hindi + English भरना ज़रूरी है।</div></div>
+      <div class="grid">
+        <div class="f"><label>अवधी headline (अमेठी की खबर के लिए)</label>
+          <input name="titleAw" placeholder="अवधी में शीर्षक" maxlength="200">
+          <textarea name="descAw" rows="5" placeholder="अवधी में खबर"></textarea></div>
+        <div class="f"><label>कृषि/सरकारी योजना का आधिकारिक स्रोत URL</label>
+          <input name="sourceUrl" placeholder="https://सरकारी-विभाग..." maxlength="800">
+          <label style="display:flex;gap:8px;align-items:flex-start;font-weight:600;margin-top:8px"><input type="checkbox" name="sourceChecked" value="1" style="width:auto;margin-top:4px"> मैंने स्रोत खोलकर योजना/राशि/तारीख की पुष्टि की है</label>
+          <div class="hint">कृषि, subsidy या नए यंत्र की खबर बिना source check के publish नहीं होगी।</div></div>
+      </div>
+      <div class="f"><label>वीडियो URL (optional; upload नीचे से करें)</label>
+        <input id="articleVideo" name="videoUrl" placeholder="/media/… या YouTube/Vimeo HTTPS link" maxlength="800">
+        <div class="hint">केवल MP4/WebM upload या सुरक्षित YouTube/Vimeo embed स्वीकार होगा।</div></div>
+      <div class="f"><label>मूल/संदर्भ लिंक (optional)</label>
         <input name="link" placeholder="https://..." maxlength="500">
-        <div class="hint">Agar kisi aur site se inspiration li hai to credit dena zaroori hai.</div></div>
+        <div class="hint">इसे article metadata में रखा जाएगा; ऊपर का source URL सत्यापन/संदर्भ के लिए है।</div></div>
+      <div class="hint" style="background:#fff8e6;border:1px solid #ffe0a3;color:#8a5a00;padding:9px 12px;border-radius:8px;margin-bottom:14px">
+        बायलाइन केवल रिपोर्टर credit है। खबर के तथ्य में किसी व्यक्ति का नाम ज़रूरी हो, तो सटीकता के लिए उसे नहीं हटाएँ; स्रोत और संदर्भ साफ रखें।
+      </div>
       <button class="btn p" type="submit">✓ खबर पब्लिश करें</button>
     </form>
+  </div>
+
+  <div class="card" style="background:#f6fbff;border-color:#cfe0ff">
+    <h2><span class="b"></span>🎬 Video / स्थान thumbnail upload</h2>
+    <div id="mediaStatus" class="media-status">Storage status जाँचा जा रहा है…</div>
+    <div class="media-grid">
+      <div class="f"><label>वीडियो file (MP4 / WebM; अधिकतम 150 MB)</label>
+        <input id="mediaVideoFile" type="file" accept="video/mp4,video/webm">
+        <button id="uploadVideoButton" type="button" class="btn g" style="margin-top:8px">Video upload करके खबर से जोड़ें</button></div>
+      <div class="f"><label>स्थान की thumbnail (JPEG / PNG / WebP; अधिकतम 10 MB)</label>
+        <input id="mediaThumbFile" type="file" accept="image/jpeg,image/png,image/webp">
+        <button id="uploadThumbButton" type="button" class="btn g" style="margin-top:8px">Thumbnail upload करके जोड़ें</button></div>
+    </div>
+    <div class="hint">Upload केवल configured persistent disk पर चालू होगा। यह form तैयार वीडियो/thumbnail जोड़ता है; voice-clone से auto-video तभी चालू होगा जब voice-provider और consent सेट हों। दिन की अधिकतम upload limit 3 है।</div>
   </div>
 
   <div class="card" style="background:linear-gradient(135deg,#fff8f6,#fffdf7);border-color:#ffd7d2">
@@ -3035,20 +3228,10 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
   </div>
 
   <div class="card" style="background:#f6f8ff;border-color:#d3e0ff">
-    <h2><span class="b"></span>📥 पूरी खबर को अपनी खबर बनाओ (copyright-safe)</h2>
-    <div style="font-size:13px;color:#3d4855;line-height:1.75;margin-bottom:12px;background:#fff;border:1px solid #e3e9f5;border-radius:10px;padding:11px 13px">
-      किसी भी वेबसाइट से खबर की <b>पूरी कॉपी</b> लेकर नीचे पेस्ट करें। साइट उसे <b>अपने शब्दों में नए सिरे से लिखकर</b> प्रकाशित कर देगी —
-      कोई वाक्य, कोई हेडिंग, कोई फोटो, कोई लिंक किसी और साइट का नहीं जाएगा। खबर पूरी रहेगी, कॉपीराइट का खतरा नहीं।
+    <h2><span class="b"></span>🧾 स्रोत से अपनी रिपोर्ट तैयार करें</h2>
+    <div style="font-size:13px;color:#3d4855;line-height:1.75;background:#fff;border:1px solid #e3e9f5;border-radius:10px;padding:11px 13px">
+      पूरा article copy-paste करके “अपनी खबर” बनाना बंद रखा गया है। नई रिपोर्ट ऊपर वाले form में अपने शब्दों में लिखें, ज़रूरी स्रोत URL दें, तथ्य/राशि/तारीख जाँचें और व्यक्ति के नाम केवल तभी रखें जब वे तथ्य के लिए प्रासंगिक हों। अनुवाद भी publish करने से पहले मानव द्वारा जाँचे जाएँ।
     </div>
-    <form method="POST" action="/admin/rewrite">
-      <div class="f"><label>मूल खबर का हेडलाइन *</label>
-        <input name="rawTitle" maxlength="300" required placeholder="जो हेडलाइन पढ़ी है, वैसी ही पेस्ट करें"></div>
-      <div class="f"><label>खबर का पूरा टेक्स्ट (जितना लंबा हो, उतनी बेहतर खबर बनेगी)</label>
-        <textarea name="rawBody" rows="10" style="min-height:200px;font-size:14px;line-height:1.7" placeholder="पूरी खबर यहां पेस्ट करें…&#10;&#10;लिखने की जरूरत नहीं — बस पेस्ट करके नीचे वाला बटन दबाएं।"></textarea></div>
-      <div class="f"><label>कैटेगरी</label>
-        <select name="category">${Object.entries(CATEGORIES).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('')}</select></div>
-      <button class="btn p" type="submit">✨ इसे मेरी अपनी खबर बनाओ</button>
-    </form>
   </div>
 
   <div class="card">
@@ -3222,8 +3405,32 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
 
 </div>
 <script>
-// form submit ke baad scroll top
-if (location.search.includes('ok=1')) window.scrollTo({top:0,behavior:'smooth'});
+// Validation, storage status, and admin-only media upload helpers.
+(function(){
+  var qs=new URLSearchParams(location.search), alertBox=document.getElementById('formAlert');
+  var messages={missing:'Hindi headline aur news detail bharna zaroori hai.',translations:'Amethi news ke liye English aur Awadhi dono translations bharna zaroori hai; Krishi/State ke liye English bhi bharein.',state:'State category me state aur English translation dono chahiye.',krishi:'Krishi/subsidy/yantra news ke liye official source URL aur source-check checkbox zaroori hai.',source:'Source URL valid http/https link hona chahiye.',rewrite:'Poora article copy-paste karke publish nahi hota. Upar wale form me apni verified report likhein.',video:'Video URL allowlist me nahi hai; local upload ya HTTPS YouTube/Vimeo link use karein.',image:'Image URL sahi HTTPS URL ya uploaded /media link hona chahiye.'};
+  var err=qs.get('err');if(err&&messages[err]){alertBox.textContent=messages[err];alertBox.style.display='block';}
+  if(location.search.includes('ok=1'))window.scrollTo({top:0,behavior:'smooth'});
+  var statusBox=document.getElementById('mediaStatus'), videoBtn=document.getElementById('uploadVideoButton'), thumbBtn=document.getElementById('uploadThumbButton');
+  function lockUploads(disabled){if(videoBtn)videoBtn.disabled=disabled;if(thumbBtn)thumbBtn.disabled=disabled;}
+  function formatBytes(n){if(!n)return '0 B';var u=['B','KB','MB','GB','TB'],i=0;while(n>=1024&&i<u.length-1){n/=1024;i++}return n.toFixed(i?1:0)+' '+u[i]}
+  fetch('/api/admin/media',{cache:'no-store',credentials:'same-origin'}).then(function(r){if(!r.ok)throw new Error('Status unavailable');return r.json()}).then(function(d){
+    var s=d.storage||{};
+    if(!s.enabled){statusBox.textContent='Upload अभी बंद है ('+(s.reason||'persistent storage configured नहीं')+'). Render में paid persistent disk mount और MEDIA_DIR / MEDIA_MAX_BYTES set करने के बाद ही चालू करें।';lockUploads(true);return}
+    statusBox.textContent='Storage: '+formatBytes(s.usedBytes)+' / '+formatBytes(s.maxBytes)+' · free '+formatBytes(s.freeBytes)+' · videos '+s.videoCount+' · आज '+s.videosUploadedToday+'/'+s.dailyVideoLimit+' uploads';lockUploads(false);
+  }).catch(function(){statusBox.textContent='Storage status नहीं मिला। Upload सुरक्षित रूप से disabled रखा गया है।';lockUploads(true)});
+  function uploadFile(file,kind,targetId,button){
+    if(!file){statusBox.textContent='पहले file चुनें।';return}
+    button.disabled=true;var old=button.textContent;button.textContent='Upload हो रहा है…';
+    fetch('/admin/media/upload?kind='+encodeURIComponent(kind),{method:'POST',credentials:'same-origin',headers:{'Content-Type':file.type||'application/octet-stream'},body:file})
+      .then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.error||'Upload failed');return j})})
+      .then(function(j){var input=document.getElementById(targetId);if(input)input.value=j.url||'';var s=j.storage||{};statusBox.textContent='Upload सफल ✅ '+formatBytes(j.bytes)+' · '+(kind==='video'?'वीडियो':'thumbnail')+' खबर के form में जुड़ गई। Storage '+formatBytes(s.usedBytes)+' / '+formatBytes(s.maxBytes);})
+      .catch(function(e){statusBox.textContent='Upload नहीं हुआ: '+e.message})
+      .finally(function(){button.disabled=false;button.textContent=old;});
+  }
+  if(videoBtn)videoBtn.addEventListener('click',function(){uploadFile(document.getElementById('mediaVideoFile').files[0],'video','articleVideo',videoBtn)});
+  if(thumbBtn)thumbBtn.addEventListener('click',function(){uploadFile(document.getElementById('mediaThumbFile').files[0],'thumbnail','articleImage',thumbBtn)});
+})();
 </script>
 </body></html>`;
 }
@@ -3435,6 +3642,10 @@ const server = http.createServer(async (req, res) => {
                   .catch((e) => sendJson(res, 500, { ok: false, error: e.message }));
       return;
     }
+    if (p === '/api/admin/media') {
+      if (!isAdmin(req)) return sendJson(res, 401, { ok: false, error: 'Admin login required' });
+      return sendJson(res, 200, { storage: await mediaStore.status(), items: await mediaStore.list() });
+    }
 
     // ---------- SEO ----------
     if (p === '/sitemap.xml') {
@@ -3453,6 +3664,7 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
       return res.end(`User-agent: *\nAllow: /\nDisallow: /admin\nSitemap: ${SITE_URL}/sitemap.xml\n`);
     }
+    if (p.startsWith('/media/')) return mediaStore.send(req, res, p.slice('/media/'.length));
 
     // ---------- Admin ----------
     if (p === '/admin/login') {
@@ -3478,6 +3690,17 @@ const server = http.createServer(async (req, res) => {
         return sendHtml(res, adminLoginPage());
       }
 
+      if (p === '/admin/media/upload' && req.method === 'POST') {
+        try {
+          const kind = url.searchParams.get('kind') || '';
+          const referenced = ownNews.map((a) => (String(a.videoUrl || '').match(/^\/media\/([a-f0-9]{32})$/) || [])[1]).filter(Boolean);
+          const uploaded = await mediaStore.upload(req, kind, referenced);
+          return sendJson(res, 201, { ok: true, ...uploaded });
+        } catch (e) {
+          if (res.destroyed || res.headersSent) return;
+          return sendJson(res, e.statusCode || 500, { ok: false, error: e.message || 'Upload failed' });
+        }
+      }
       if (p === '/admin/auto') {
         const list = autoToday();
         return sendJson(res, 200, {
@@ -3537,48 +3760,57 @@ const server = http.createServer(async (req, res) => {
         }
       }
       if (p === '/admin/rewrite' && req.method === 'POST') {
-        // puri khabar paste karo → apni bhasha me apni khabar ban jaye
-        const f = parseForm(await readBody(req));
-        const rawTitle = cleanText(f.rawTitle || '');
-        const rawBody = cleanMultiline(f.rawBody || '');
-        if (!rawTitle) { res.writeHead(302, { Location: '/admin?err=title' }); return res.end(); }
-        const cat = CATEGORIES[f.category] ? f.category : 'top';
-        // chhota sa source item banao, phir wahi wire engine se apni bhasha me likhwao
-        const pseudo = { title: rawTitle, desc: rawBody.slice(0, 600), category: cat };
-        const title = wireHeadingTitle(rawTitle, cat);
-        const paras = wireBody(pseudo, cat);
-        // paste ki hui puri khabar ke tathy bhi jod do (apne shabdon me)
-        // paste hui puri khabar ke tathy (numbers/aankde) apni khabar me jodo
-        const nums = keyFacts(rawBody);
-        if (nums.length >= 2) {
-          paras[1] = `पूरी खबर में जो आंकड़े और तथ्य सामने आए हैं, उनमें ${nums.slice(0, 4).join(', ')} जैसी बातें हैं। इन्हें पढ़कर स्थिति की गंभीरता का अंदाजा लगता है।`;
-        } else if (rawBody.length > 400) {
-          paras.splice(2, 0, 'खबर में जिन बिंदुओं का जिक्र है, उन पर आधिकारिक पुष्टि के बाद ही आगे की तस्वीर साफ होगी। इसलिए अभी अधूरी जानकारी को अंतिम सच न मानें।');
-        }
-        ownNews.unshift({
-          id: 'own-' + hashId(title + Date.now()),
-          title,
-          desc: paras.join('\n\n'),
-          link: '', image: null, source: SITE_NAME,
-          category: cat, ts: Date.now(), own: true, rewritten: true,
-        });
-        saveOwn();
-        res.writeHead(302, { Location: '/admin?ok=1' });
+        // Legacy bulk-copy rewrite route is intentionally disabled: it could publish unverified text.
+        res.writeHead(302, { Location: '/admin?err=rewrite' });
         return res.end();
       }
       if (p === '/admin/add' && req.method === 'POST') {
         const f = parseForm(await readBody(req));
         const title = cleanText(f.title || '').slice(0, 200);
         const desc = cleanMultiline(f.desc || '').slice(0, 12000);
+        const category = CATEGORIES[f.category] ? f.category : 'top';
+        const titleEn = cleanText(f.titleEn || '').slice(0, 200);
+        const descEn = cleanMultiline(f.descEn || '').slice(0, 12000);
+        const titleAw = cleanText(f.titleAw || '').slice(0, 200);
+        const descAw = cleanMultiline(f.descAw || '').slice(0, 12000);
+        let state = normalizeState(f.state || '');
+        let district = cleanText(f.district || '').slice(0, 80);
+        if (category === 'amethi') { state = 'uttar-pradesh'; district = 'Amethi'; }
+        const sourceUrl = cleanHttpUrl(f.sourceUrl || '');
+        const image = cleanImageUrl(f.image || '');
+        const videoUrl = cleanVideoUrl(f.videoUrl || '');
+        if (!title || !desc) { res.writeHead(302, { Location: '/admin?err=missing' }); return res.end(); }
+        if (f.sourceUrl && !sourceUrl) { res.writeHead(302, { Location: '/admin?err=source' }); return res.end(); }
+        if (f.image && !image) { res.writeHead(302, { Location: '/admin?err=image' }); return res.end(); }
+        if (f.videoUrl && !videoUrl) { res.writeHead(302, { Location: '/admin?err=video' }); return res.end(); }
+        if ((category === 'amethi' && (!titleEn || !descEn || !titleAw || !descAw)) ||
+            ((category === 'rajya' || category === 'krishi') && (!titleEn || !descEn))) {
+          res.writeHead(302, { Location: '/admin?err=translations' }); return res.end();
+        }
+        if (category === 'rajya' && !state) { res.writeHead(302, { Location: '/admin?err=state' }); return res.end(); }
+        if (category === 'krishi' && (!sourceUrl || f.sourceChecked !== '1')) {
+          res.writeHead(302, { Location: '/admin?err=krishi' }); return res.end();
+        }
         if (title && desc) {
           const ts = Date.now();
+          const byline = BYLINES.includes(f.byline) ? f.byline : 'News Uddan Team';
           ownNews.unshift({
             id: 'own-' + hashId(title + ts),
             title, desc,
-            link: (f.link || '').trim(),
-            image: (f.image || '').trim() || null,
+            link: cleanHttpUrl(f.link || ''),
+            image: image || null,
+            videoUrl: videoUrl || '',
+            byline,
+            sourceUrl,
+            state,
+            district,
+            locality: cleanText(f.locality || '').slice(0, 100),
+            translations: {
+              en: { title: titleEn, desc: descEn },
+              aw: { title: titleAw, desc: descAw },
+            },
             source: cleanText(f.source || 'News Uddan').slice(0, 60),
-            category: CATEGORIES[f.category] ? f.category : 'top',
+            category,
             ts, own: true,
           });
           saveOwn();
@@ -3678,11 +3910,11 @@ function PAGE_HTML() {
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>${SITE_NAME} — ${SITE_TAGLINE} | ताज़ा हिंदी खबरें</title>
-<meta name="description" content="${SITE_NAME} — हिंदी में ताज़ा खबरें, लखनऊ-यूपी, देश, दुनिया, बिज़नेस, खेल, मनोरंजन और टेक्नोलॉजी। खबरें हर 3 मिनट में अपडेट।">
+<meta name="description" content="${SITE_NAME} — हिंदी में ताज़ा खबरें, अमेठी, राज्य, कृषि, लखनऊ-यूपी, देश, दुनिया, बिज़नेस, खेल, मनोरंजन और टेक्नोलॉजी।">
 <link rel="canonical" href="${SITE_URL}/">
 <meta property="og:type" content="website">
 <meta property="og:title" content="${SITE_NAME} — ${SITE_TAGLINE}">
-<meta property="og:description" content="हिंदी में ताज़ा खबरें — लखनऊ, यूपी, देश, दुनिया, खेल, बिज़नेस।">
+<meta property="og:description" content="हिंदी में ताज़ा खबरें — अमेठी, राज्य, कृषि, यूपी, देश, दुनिया, खेल, बिज़नेस।">
 <meta property="og:image" content="${SITE_URL}/og.png">
 <meta property="og:url" content="${SITE_URL}/">
 <meta property="og:site_name" content="${SITE_NAME}">
@@ -3727,6 +3959,11 @@ ${settings.adsenseHead || ''}
   .cats-in{display:flex;gap:4px;min-width:max-content}
   .cat{border:0;background:none;padding:13px 14px;font-size:14.5px;font-weight:600;color:var(--ink2);position:relative;white-space:nowrap;transition:.15s;border-bottom:3px solid transparent}
   .cat:hover{color:var(--red)}.cat.active{color:var(--red);border-bottom-color:var(--red)}
+  .state-picker{background:#fff;border-bottom:1px solid var(--line);padding:10px 0}
+  .state-picker[hidden]{display:none!important}
+  .state-picker .wrap{display:flex;align-items:center;gap:10px}
+  .state-picker label{font-size:13px;font-weight:700;color:var(--ink2)}
+  .state-picker select{max-width:360px;border:1px solid var(--line);border-radius:9px;padding:8px 10px;background:#fff;font:inherit}
   .ticker{background:#fff;border-bottom:1px solid var(--line);overflow:hidden}
   .ticker .wrap{display:flex;align-items:center;height:38px;padding:0}
   .ticker .label{background:var(--red);color:#fff;font-size:11.5px;font-weight:800;letter-spacing:.7px;padding:6px 11px;border-radius:6px;margin:0 12px;white-space:nowrap}
@@ -3837,6 +4074,7 @@ ${settings.adsenseHead || ''}
 </div></header>
 
 <nav class="cats"><div class="wrap"><div class="cats-in" id="catNav"></div></div></nav>
+<div class="state-picker" id="statePicker" hidden><div class="wrap"><label for="stateSelect">राज्य चुनें / Select state:</label><select id="stateSelect">${stateSelectOptions()}</select></div></div>
 
 <div class="ticker" id="tickerWrap"><div class="wrap">
   <div class="label">ब्रेकिंग</div>
@@ -3892,9 +4130,9 @@ ${settings.adsenseHead || ''}
 
 <footer><div class="wrap">
   <div class="brand">News <b>Uddan</b> — खबरों की उड़ान</div>
-  <p>यहां आपको देश-दुनिया, लखनऊ-यूपी, बिज़नेस, खेल, मनोरंजन और टेक्नोलॉजी की ताज़ा खबरें एक ही जगह मिलती हैं। हमारी टीम खबरों को छांटकर, आसान भाषा में सार लिखकर पेश करती है — साथ में पूरी खबर पढ़ने का लिंक भी रहता है।</p>
-  <p><b>हमारी संपादकीय नीति:</b> News Uddan पर छपने वाली हर खबर हमारी अपनी टीम लिखती है — तथ्य जानकारी से लिए जाते हैं, भाषा और शब्द हमारे अपने होते हैं। हम किसी भी वेबसाइट या अखबार का टेक्स्ट, हेडलाइन, फोटो या वीडियो न हम कॉपी करते हैं, न दोबारा छापते हैं।</p>
-<p>हम किसी दूसरी वेबसाइट पर पाठक नहीं भेजते — हर खबर News Uddan पर ही पढ़ने को मिलती है। यही कारण है कि हमारा काम मूल लेखन है, किसी का कंटेंट उठाकर दिखाना नहीं।</p>
+  <p>यहां आपको अमेठी, राज्य, कृषि, देश-दुनिया, लखनऊ-यूपी, बिज़नेस, खेल, मनोरंजन और टेक्नोलॉजी की खबरें मिलती हैं। हमारी टीम खबरों को छांटकर, आसान भाषा में सार लिखकर पेश करती है — साथ में पूरी खबर पढ़ने का लिंक भी रहता है।</p>
+  <p><b>संपादकीय जानकारी:</b> News Uddan स्थानीय रिपोर्ट, जानकारी और explainers प्रकाशित करता है। सरकारी योजना, subsidy, कृषि यंत्र, रकम या तारीख से जुड़ी खबर में आधिकारिक स्रोत जाँचें; जहाँ स्रोत लिंक दिया गया है, उसे article पर खोलें। गलती दिखे तो संपर्क पेज से correction भेजें।</p>
+<p>रिपोर्टिंग credit के रूप में “News Uddan Team” या “Siddhivinayak Reporting” दिख सकता है। तथ्य की सटीकता के लिए खबर में ज़रूरी व्यक्तियों/संस्थाओं के नाम नहीं हटाए जाते।</p>
 <p>फिर भी अगर किसी को लगता है कि हमारी किसी खबर में उनका कॉपीराइट या निजता प्रभावित हुई है, तो <a href="/dmca">कॉपीराइट पेज</a> देखें या हमें लिखें — हम 48 घंटे के भीतर संबंधित खबर हटा देंगे या सुधार कर देंगे।</p>
   <div class="links">
     <a href="/">होम</a><a href="/about">हमारे बारे में</a><a href="/privacy">प्राइवेसी</a><a href="/dmca">कॉपीराइट / DMCA</a><a href="/contact">संपर्क</a>
@@ -3923,20 +4161,20 @@ ${settings.adsenseHead || ''}
 <script>
 (function(){
   "use strict";
-  var state={category:"",q:"",page:1,perPage:24,total:0,loading:false,lastIds:"",articles:[],meta:null};
+  var state={category:"",stateCode:"",q:"",page:1,perPage:24,total:0,loading:false,lastIds:"",articles:[],meta:null};
   var $=function(id){return document.getElementById(id)};
   var catNav=$("catNav"),cardsEl=$("cards"),heroArea=$("heroArea"),loadMore=$("loadMore"),loadArea=$("loadArea"),
       secTitle=$("secTitle"),searchInput=$("searchInput"),refreshBtn=$("refreshBtn"),srcList=$("srcList"),
-      statLine=$("statLine"),tickerTrack=$("tickerTrack"),tickerWrap=$("tickerWrap"),
+      statLine=$("statLine"),tickerTrack=$("tickerTrack"),tickerWrap=$("tickerWrap"),statePicker=$("statePicker"),stateSelect=$("stateSelect"),
       breakingBadge=$("breakingBadge"),toastEl=$("toast");
   var GRADS=[["#ff512f","#dd2476"],["#1e3c72","#2a5298"],["#134e5e","#71b280"],["#c31432","#240b36"],["#f46b45","#eea849"],["#42275a","#734b6d"],["#0f2027","#2c5364"],["#e65c00","#f9d423"]];
-  var CATS=[{id:"",label:"होम"},{id:"trending",label:"🔥 ट्रेंडिंग"},{id:"top",label:"टॉप न्यूज़"},{id:"lucknow",label:"लखनऊ-यूपी"},{id:"desh",label:"देश"},{id:"duniya",label:"दुनिया"},{id:"business",label:"बिज़नेस"},{id:"khel",label:"खेल"},{id:"manoranjan",label:"मनोरंजन"},{id:"tech",label:"टेक्नोलॉजी"}];
+  var CATS=[{id:"",label:"होम"},{id:"trending",label:"🔥 ट्रेंडिंग"},{id:"top",label:"टॉप न्यूज़"},{id:"lucknow",label:"लखनऊ-यूपी"},{id:"amethi",label:"अमेठी"},{id:"rajya",label:"राज्य / States"},{id:"krishi",label:"कृषि"},{id:"desh",label:"देश"},{id:"duniya",label:"दुनिया"},{id:"business",label:"बिज़नेस"},{id:"khel",label:"खेल"},{id:"manoranjan",label:"मनोरंजन"},{id:"tech",label:"टेक्नोलॉजी"}];
 
   function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]})}
   function gradFor(str){var h=0;for(var i=0;i<str.length;i++)h=(h*31+str.charCodeAt(i))>>>0;var g=GRADS[h%GRADS.length];return "linear-gradient(135deg,"+g[0]+","+g[1]+")"}
   function timeAgo(ts){if(!ts)return "";var d=Math.floor((Date.now()-ts)/1000);if(d<60)return "अभी";if(d<3600)return Math.floor(d/60)+" मिनट पहले";if(d<86400)return Math.floor(d/3600)+" घंटे पहले";if(d<604800)return Math.floor(d/86400)+" दिन पहले";try{return new Date(ts).toLocaleDateString("hi-IN",{day:"numeric",month:"short"})}catch(e){return ""}}
   function catLabel(id){for(var i=0;i<CATS.length;i++)if(CATS[i].id===id)return CATS[i].label;return "खबर"}
-  function proxyImg(u){return u?"/imgproxy?u="+encodeURIComponent(u):""}
+  function proxyImg(u){return u?(u.indexOf("/media/")===0?u:"/imgproxy?u="+encodeURIComponent(u)):""}
   function imgTag(a){var style=gradFor(a.id||a.title||"x");
     if(a.image)return '<img loading="lazy" src="'+esc(proxyImg(a.image))+'" alt="" onerror="this.onerror=null;this.parentNode.innerHTML=&quot;<div class=\\'ph\\' style=\\''+style+'\\'>📰</div>&quot;">';
     return '<div class="ph" style="background:'+style+'">📰</div>'}
@@ -3955,13 +4193,16 @@ ${settings.adsenseHead || ''}
 
   try{$("todayDate").textContent=new Date().toLocaleDateString("hi-IN",{weekday:"long",day:"numeric",month:"long",year:"numeric"})}catch(e){}
 
+  function syncStatePicker(){if(statePicker)statePicker.hidden=state.category!=="rajya"}
   function buildNav(){var html="";CATS.forEach(function(c){html+='<button class="cat'+(c.id===state.category?" active":"")+'" data-cat="'+c.id+'">'+c.label+"</button>"});
-    catNav.innerHTML=html;
+    catNav.innerHTML=html;syncStatePicker();
     Array.prototype.forEach.call(catNav.querySelectorAll(".cat"),function(b){b.addEventListener("click",function(){
       state.category=b.getAttribute("data-cat");state.q="";searchInput.value="";state.page=1;
+      if(state.category!=="rajya"){state.stateCode="";if(stateSelect)stateSelect.value=""}
       secTitle.textContent=state.category?catLabel(state.category):"ताज़ा खबरें";
       var tnote=$("trendNote"); if(tnote) tnote.style.display=(state.category==="trending")?"block":"none";
       buildNav();window.scrollTo({top:0,behavior:"smooth"});load(true)})})}
+  if(stateSelect)stateSelect.addEventListener("change",function(){state.stateCode=stateSelect.value||"";state.page=1;load(true)});
 
   function cardHtml(a){return '<a class="card" href="/news/'+encodeURIComponent(a.id)+'" data-id="'+esc(a.id)+'">'+
     '<div class="thumb">'+imgTag(a)+"</div>"+
@@ -4035,6 +4276,7 @@ ${settings.adsenseHead || ''}
     state.loading=true;loadMore.disabled=true;loadMore.textContent="लोड हो रहा है…";
     var url="/api/news?page="+state.page+"&perPage="+state.perPage;
     if(state.category)url+="&category="+encodeURIComponent(state.category);
+    if(state.stateCode)url+="&state="+encodeURIComponent(state.stateCode);
     if(state.q)url+="&q="+encodeURIComponent(state.q);
     fetch(url,{cache:"no-store"}).then(function(r){return r.json()}).then(function(data){
       var list=data.articles||[];state.total=data.total||0;
