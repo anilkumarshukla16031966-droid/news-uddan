@@ -52,9 +52,13 @@ Render संदर्भ: [Persistent Disks](https://render.com/docs/disks) · 
 
 **पहले disk status भेजें:** Render Dashboard → service → **Disk** page का screenshot या text: Plan, mount path, total GB. अगर “Disk”/persistent disk नहीं है या service Free है, तो Render पर video upload enable न करें।
 
-## Voice-cloned video की सीमा
+## Auto-video scaffold और voice-clone सीमा
 
-इस patch में video **upload** और article player है—यह अपने-आप रोज़ वीडियो बनाकर publish नहीं करता। User voice clone के लिए voice sample, अलग voice-cloning provider, उसके account/API access और media-generation runtime (जैसे ffmpeg) चाहिए। Arena का built-in speech generation user की आवाज़ clone नहीं करता। API key chat में न भेजें; provider चुनने पर key केवल Render Environment में रखें। जब तक वह setup और sample review न हो, 1–3 videos/day का automatic generator चालू नहीं है।
+नए `auto-video.js` में रोज़ अधिकतम 3 slots (10:00, 14:00, 18:00 IST) का **disabled-by-default** pipeline scaffold है: verified article + usi source ka location/thumbnail + narration adapter + ffmpeg/ffprobe + persistent disk पास हों तो 16:9 still-image narration MP4 बनाकर website article पर post हो सकता है। पात्र source/image न मिले तो post skip होगा; 1–3 की guarantee नहीं है।
+
+यह अभी पूरा voice-cloning setup नहीं है। `voice-provider.example.js` सिर्फ template है, चुने हुए provider का adapter नहीं। अपनी साफ़ voice sample और provider चुनना/जोड़ना बाकी है। Arena का built-in speech generation user की आवाज़ clone नहीं करता और मैं chat से तुम्हारी आवाज़ record नहीं कर सकता—अपनी recording audio attachment में भेजो। API key chat या GitHub में न डालो; केवल Render Environment में रखो।
+
+`AUTO_VIDEO_ENABLED` और `AUTO_VIDEO_AUTO_PUBLISH` default `0` हैं। Actual Render Disk path/size जाँचे बिना 500 GB assume न करें या video storage enable न करें। पुरानी video files ही cleanup-eligible हैं; news rows और thumbnails नहीं हटते।
 
 ## News accuracy / existing poster
 

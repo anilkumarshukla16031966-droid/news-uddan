@@ -23,6 +23,14 @@ class MediaError extends Error {
   constructor(statusCode, message) { super(message); this.statusCode = statusCode; }
 }
 
+// Serialize media writes so admin uploads and generated videos cannot race quota cleanup.
+let mediaWriteQueue = Promise.resolve();
+function withMediaWriteLock(task) {
+  const next = mediaWriteQueue.then(task, task);
+  mediaWriteQueue = next.catch(() => {});
+  return next;
+}
+
 function istDay(ts = Date.now()) {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit',
@@ -141,7 +149,7 @@ function publicEntry(x) {
     url: x.available ? `/media/${x.id}` : '', available: !!x.available, deletedAt: x.deletedAt || null };
 }
 
-async function upload(req, kind, referencedIds = []) {
+async function uploadUnlocked(req, kind, referencedIds = []) {
   ensureEnabled();
   if (!['video', 'thumbnail'].includes(kind)) throw new MediaError(400, 'Choose video or thumbnail.');
   const maxFile = kind === 'video' ? MAX_VIDEO_BYTES : MAX_IMAGE_BYTES;
@@ -193,6 +201,84 @@ async function upload(req, kind, referencedIds = []) {
     if (e instanceof MediaError) throw e;
     throw new MediaError(400, `Upload failed: ${String(e.message || e).slice(0, 120)}`);
   }
+}
+
+
+function upload(req, kind, referencedIds = []) {
+  return withMediaWriteLock(() => uploadUnlocked(req, kind, referencedIds));
+}
+
+// Store a fully rendered MP4/WebM from a temporary path using the same quota,
+// daily cap, reserve and video-only eviction rules as admin uploads.
+async function storeGeneratedVideo(sourcePath, referencedIds = []) {
+  return withMediaWriteLock(async () => {
+    ensureEnabled();
+    const source = path.resolve(String(sourcePath || ''));
+    if (!sourcePath || source === ROOT || source.startsWith(ROOT + path.sep)) {
+      throw new MediaError(400, 'Generated video must be staged outside MEDIA_DIR.');
+    }
+    let st;
+    try { st = await fs.promises.stat(source); }
+    catch { throw new MediaError(400, 'Generated video file is missing.'); }
+    if (!st.isFile() || st.size <= 0) throw new MediaError(400, 'Generated video is empty.');
+    if (st.size > MAX_VIDEO_BYTES) throw new MediaError(413, `Generated video exceeds ${Math.round(MAX_VIDEO_BYTES / 1024 / 1024)} MB.`);
+
+    const input = await fs.promises.open(source, 'r');
+    const head = Buffer.alloc(Math.min(32, st.size));
+    try { await input.read(head, 0, head.length, 0); } finally { await input.close(); }
+    const detected = detectFile(head, 'video');
+
+    const items = await readManifest();
+    const dailyCount = items.filter((x) => x.kind === 'video' && istDay(x.createdAt) === istDay()).length;
+    if (dailyCount >= DAILY_VIDEO_LIMIT) throw new MediaError(429, `Daily video limit reached (${DAILY_VIDEO_LIMIT}).`);
+
+    // File is already rendered and header-validated before old videos may be pruned.
+    // Only video assets are eligible for cleanup; news and thumbnails are untouched.
+    const refs = new Set(referencedIds);
+    await makeRoom(items, st.size, refs, false);
+
+    const id = crypto.randomBytes(16).toString('hex');
+    const tempPath = path.join(ROOT, `.generated-${id}.tmp`);
+    const filename = `${id}${detected.ext}`;
+    const finalPath = path.join(ROOT, filename);
+    let copiedBytes = 0;
+    try {
+      await pipeline(
+        fs.createReadStream(source),
+        new Transform({
+          transform(chunk, enc, cb) {
+            copiedBytes += chunk.length;
+            if (copiedBytes > MAX_VIDEO_BYTES || copiedBytes > st.size) return cb(new MediaError(413, 'Generated video exceeds the configured limit.'));
+            cb(null, chunk);
+          },
+        }),
+        fs.createWriteStream(tempPath, { flags: 'wx', mode: 0o600 }),
+      );
+      const copied = await fs.promises.stat(tempPath);
+      if (copied.size !== st.size) throw new MediaError(400, 'Generated video copy is incomplete.');
+      await fs.promises.rename(tempPath, finalPath);
+      const entry = { id, filename, kind: 'video', mime: detected.mime, bytes: copied.size, createdAt: Date.now(), available: true };
+      items.push(entry);
+      try { await saveManifest(items); }
+      catch (e) { try { await fs.promises.unlink(finalPath); } catch {} throw e; }
+      return { ...publicEntry(entry), storage: await status() };
+    } catch (e) {
+      try { await fs.promises.unlink(tempPath); } catch {}
+      if (e instanceof MediaError) throw e;
+      throw new MediaError(507, `Could not store generated video: ${String(e.message || e).slice(0, 100)}`);
+    }
+  });
+}
+
+
+async function storedFile(id, expectedKind) {
+  ensureEnabled();
+  if (!/^[a-f0-9]{32}$/.test(String(id || '')) || !['video','thumbnail'].includes(expectedKind)) return '';
+  const entry = (await readManifest()).find((x) => x.id === id && x.kind === expectedKind && x.available);
+  if (!entry) return '';
+  const filePath = path.join(ROOT, entry.filename);
+  try { if ((await fs.promises.stat(filePath)).isFile()) return filePath; } catch {}
+  return '';
 }
 
 async function status() {
@@ -252,4 +338,4 @@ async function send(req, res, id) {
   return fs.createReadStream(filePath).pipe(res);
 }
 
-module.exports = { MediaError, enabled: () => ENABLED && MAX_TOTAL_BYTES > 0, upload, status, list, send };
+module.exports = { MediaError, enabled: () => ENABLED && MAX_TOTAL_BYTES > 0, upload, storeGeneratedVideo, storedFile, status, list, send };

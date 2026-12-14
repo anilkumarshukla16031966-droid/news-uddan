@@ -19,6 +19,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const mediaStore = require('./media-store');
+const autoVideo = require('./auto-video');
 
 const PORT = process.env.PORT || 3000;
 const REFRESH_MS = 3 * 60 * 1000;
@@ -30,7 +31,7 @@ const ANALYTICS_FILE = path.join(DATA_DIR, 'analytics.json');
 const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
 
 // Admin password — Render me env var ADMIN_PASS se badal sakte hain
-const ADMIN_PASS = process.env.ADMIN_PASS || 'uddan2026';
+const ADMIN_PASS = String(process.env.ADMIN_PASS || '').trim();
 const SITE_URL = (process.env.SITE_URL || 'https://news-uddan.onrender.com').replace(/\/$/, '');
 const SITE_NAME = 'News Uddan';
 const SITE_TAGLINE = 'खबरों की उड़ान';
@@ -1999,9 +2000,7 @@ function seedDailyDesk() {
   }
   if (added) {
     ownNews.sort((a, b) => b.ts - a.ts);
-    // purane autopilot + desk khabren (7 din se purani) hata do
-    const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
-    ownNews = ownNews.filter((x) => !((x.auto || String(x.id).includes('desk')) && x.ts < cutoff));
+    // Keep every published news row. Storage cleanup is limited to old video files only.
     saveOwn();
   }
   if (!settings.lastAutoDay) settings.lastAutoDay = '';
@@ -2580,8 +2579,9 @@ function analyticsSummary(days = 30) {
 // ---------------------------------------------------------------------------
 // Admin auth — simple cookie session
 // ---------------------------------------------------------------------------
-const ADMIN_TOKEN = crypto.createHash('sha256').update('uddan::' + ADMIN_PASS).digest('hex').slice(0, 32);
+const ADMIN_TOKEN = ADMIN_PASS ? crypto.createHash('sha256').update('uddan::' + ADMIN_PASS).digest('hex').slice(0, 32) : '';
 function isAdmin(req) {
+  if (!ADMIN_PASS) return false;
   const c = req.headers.cookie || '';
   return c.includes('uddan_admin=' + ADMIN_TOKEN);
 }
@@ -3668,6 +3668,7 @@ const server = http.createServer(async (req, res) => {
 
     // ---------- Admin ----------
     if (p === '/admin/login') {
+      if (!ADMIN_PASS) return sendHtml(res, adminLoginPage('Admin login बंद है। Render Environment में ADMIN_PASS सेट करें।'), 503);
       if (req.method === 'POST') {
         const form = parseForm(await readBody(req));
         if (form.pass === ADMIN_PASS) {
@@ -3687,7 +3688,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/admin' || p.startsWith('/admin/')) {
       if (!isAdmin(req)) {
         if (p !== '/admin') { res.writeHead(302, { Location: '/admin' }); return res.end(); }
-        return sendHtml(res, adminLoginPage());
+        return sendHtml(res, adminLoginPage(ADMIN_PASS ? '' : 'Admin login बंद है। Render Environment में ADMIN_PASS सेट करें।'), ADMIN_PASS ? 200 : 503);
       }
 
       if (p === '/admin/media/upload' && req.method === 'POST') {
@@ -4359,14 +4360,32 @@ ensureDir();
 loadFromDisk();
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`\n  ⚡ NEWS UDDAN v2 live → http://0.0.0.0:${PORT}`);
-  console.log(`  📰 ${allArticles().length} articles | admin: /admin (pass: ${process.env.ADMIN_PASS ? 'env se' : ADMIN_PASS})`);
+  console.log(`  📰 ${allArticles().length} articles | admin: /admin (ADMIN_PASS ${ADMIN_PASS ? 'configured' : 'MISSING; login disabled'})`);
   console.log(`  🔄 refresh har ${REFRESH_MS / 60000} min\n`);
   // pehle GitHub se data wapas laao (redeploy ke baad khabren na khoyein)
   // pehle GitHub se data wapas laao, phir desk khabren, phir feeds
   bootCloud()
     .then(() => { try { seedDailyDesk(); } catch (e) {} })
     .catch(() => {})
-    .finally(() => { refreshAll(); });
+    .finally(() => {
+      refreshAll();
+      // Start only after persisted/cloud data has had time to load. The worker is
+      // inert unless all provider, consent, allowlist and persistent-storage gates pass.
+      const workerTimer = setTimeout(() => autoVideo.start({
+        mediaStore,
+        getArticles: () => articles.slice(),
+        getOwnNews: () => ownNews.slice(),
+        getReferencedMediaIds: () => ownNews.map((a) => (String(a.videoUrl || '').match(/^\/media\/([a-f0-9]{32})$/) || [])[1]).filter(Boolean),
+        publish: (post) => {
+          if (!post || ownNews.some((a) => a.id === post.id || (post.videoSourceId && a.videoSourceId === post.videoSourceId))) return false;
+          ownNews.unshift(post);
+          ownNews.sort((a, b) => (b.ts || 0) - (a.ts || 0));
+          saveOwn();
+          return true;
+        },
+      }), 60000);
+      if (workerTimer.unref) workerTimer.unref();
+    });
 
   // har 30 min me cloud backup (agla backup)
   setInterval(() => { cloudSave(); }, 30 * 60 * 1000);
