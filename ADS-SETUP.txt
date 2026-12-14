@@ -1,0 +1,36 @@
+NEWS UDDAN — AdSense settings (apply on LIVE site too)
+Publisher ID: ca-pub-6420078192014556
+
+==========================================================
+/admin/ads में भरने वाली 3 चीज़ें (copy-paste करनी हैं):
+==========================================================
+
+1) adsenseHead  (पूरा <script> टैग):
+---------------------------------------
+<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-6420078192014556" crossorigin="anonymous"></script>
+
+
+2) adsenseClient  (सिर्फ Publisher ID):
+----------------------------------------
+ca-pub-6420078192014556
+
+
+3) adsTxt  (ads.txt की line):
+-------------------------------
+google.com, pub-6420078192014556, DIRECT, f08c47fec0942fa0
+
+
+==========================================================
+LIVE site (news-uddan.onrender.com) पर लगाने के steps:
+==========================================================
+1. Browser में खोलो:  https://news-uddan.onrender.com/admin
+2. Password डालो (jo tune Render में ADMIN_PASS rakha hai).
+3. नीचे "विज्ञापन / Ads" सेक्शन में:
+     - adsenseHead box में #1 वाला <script> पेस्ट करो
+     - adsenseClient box में #2 वाला ca-pub-XXX पेस्ट करो
+     - adsTxt box में #3 वाली line पेस्ट करो
+4. Save दबाओ.
+5. Verify:  https://news-uddan.onrender.com/ads.txt  पर ऊपर वाली line दिखनी चाहिए.
+
+Note: इस sandbox instance में ये पहले से लगा हुआ है (test के लिए).
+Live site पर अलग से लगाना पड़ेगा (या मुझे live admin URL + password दे दे, मैं वहाँ भी लगा दूँगा).

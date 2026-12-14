@@ -1,0 +1,5 @@
+GitHub upload folder — News Uddan Amethi / States / Krishi / Video feature patch
+
+These five files are the feature patch from the checked GitHub commit 63c2014. For an existing repository, upload/replace them in the repository root on a NEW branch. Keep the existing data folder and all backups untouched. Review README-UPLOAD-HI.md first.
+
+Do not copy this folder directly to the production branch until the live Admin backup and Render disk/persistence have been checked. This patch leaves MEDIA_ENABLED off by default.
