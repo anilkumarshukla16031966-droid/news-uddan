@@ -1,24 +1,33 @@
 'use strict';
-// News Uddan media storage. Deliberately disabled unless a persistent mount and quota
-// are explicitly configured in the service environment.
+// News Uddan media storage. Video uploads require verified persistent storage. A separate
+// thumbnail-only ephemeral mode is available by default for easy uploads; Render may erase it on restart/redeploy.
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { Transform } = require('stream');
 const { pipeline } = require('stream/promises');
 
-const ROOT = process.env.MEDIA_DIR ? path.resolve(process.env.MEDIA_DIR) : '';
-// This explicit operator attestation is required because the app cannot infer whether a path is on persistent storage.
+// The user opted into non-durable thumbnail uploads. This mode never enables video storage.
+const EPHEMERAL_THUMBNAILS_REQUESTED = String(process.env.MEDIA_EPHEMERAL_THUMBNAILS || '1') === '1';
+// This explicit operator attestation is required because the app cannot infer whether a path is persistent.
 const PERSISTENT_STORAGE_VERIFIED = process.env.MEDIA_PERSISTENT_STORAGE_VERIFIED === '1';
-const ENABLED = process.env.MEDIA_ENABLED === '1' && !!ROOT && PERSISTENT_STORAGE_VERIFIED;
+const PERSISTENT_MEDIA_REQUESTED = process.env.MEDIA_ENABLED === '1' && PERSISTENT_STORAGE_VERIFIED;
+const ROOT = process.env.MEDIA_DIR
+  ? path.resolve(process.env.MEDIA_DIR)
+  : (EPHEMERAL_THUMBNAILS_REQUESTED && !PERSISTENT_MEDIA_REQUESTED ? path.join(__dirname, 'data', 'media') : '');
 function positiveInteger(value, fallback) {
   const n = Number(value);
   return Number.isSafeInteger(n) && n > 0 ? n : fallback;
 }
-const MAX_TOTAL_BYTES = positiveInteger(process.env.MEDIA_MAX_BYTES, 0);
+const DEFAULT_MEDIA_QUOTA = EPHEMERAL_THUMBNAILS_REQUESTED && !PERSISTENT_MEDIA_REQUESTED ? 256 * 1024 * 1024 : 0;
+const MAX_TOTAL_BYTES = positiveInteger(process.env.MEDIA_MAX_BYTES, DEFAULT_MEDIA_QUOTA);
 const MAX_VIDEO_BYTES = positiveInteger(process.env.MEDIA_MAX_VIDEO_BYTES, 150 * 1024 * 1024);
 const MAX_IMAGE_BYTES = positiveInteger(process.env.MEDIA_MAX_IMAGE_BYTES, 10 * 1024 * 1024);
 const DAILY_VIDEO_LIMIT = Math.min(3, positiveInteger(process.env.MEDIA_DAILY_VIDEO_LIMIT, 3));
+const ENABLED = process.env.MEDIA_ENABLED === '1' && !!ROOT && PERSISTENT_STORAGE_VERIFIED;
+const EPHEMERAL_THUMBNAILS_ENABLED = EPHEMERAL_THUMBNAILS_REQUESTED
+  && !PERSISTENT_MEDIA_REQUESTED && !!ROOT && MAX_TOTAL_BYTES > 0;
+const STORAGE_AVAILABLE = MAX_TOTAL_BYTES > 0 && (ENABLED || EPHEMERAL_THUMBNAILS_ENABLED);
 const MANIFEST_PATH = ROOT ? path.join(ROOT, 'media-manifest.json') : '';
 
 class MediaError extends Error {
@@ -40,18 +49,19 @@ function istDay(ts = Date.now()) {
   const p = Object.fromEntries(parts.map((x) => [x.type, x.value]));
   return `${p.year}-${p.month}-${p.day}`;
 }
-function ensureEnabled() {
-  if (!process.env.MEDIA_DIR || !ROOT) throw new MediaError(503, 'MEDIA_DIR is not set.');
-  if (process.env.MEDIA_ENABLED !== '1') throw new MediaError(503, 'MEDIA_ENABLED is not 1.');
+function ensureEnabled(kind = 'video') {
+  if (!ROOT) throw new MediaError(503, 'MEDIA_DIR is not set.');
+  if (kind === 'thumbnail' && EPHEMERAL_THUMBNAILS_ENABLED) return;
+  if (process.env.MEDIA_ENABLED !== '1') throw new MediaError(503, 'Persistent video/media storage is not enabled.');
   if (!PERSISTENT_STORAGE_VERIFIED) throw new MediaError(503, 'Persistent mount, path and capacity must be verified first (MEDIA_PERSISTENT_STORAGE_VERIFIED=1).');
-  if (!MAX_TOTAL_BYTES) throw new MediaError(503, 'Set MEDIA_MAX_BYTES to a safe value before enabling uploads.');
+  if (!MAX_TOTAL_BYTES) throw new MediaError(503, 'Set MEDIA_MAX_BYTES before enabling persistent media.');
 }
-async function ensureDir() {
-  ensureEnabled();
+async function ensureDir(kind = 'thumbnail') {
+  ensureEnabled(kind);
   await fs.promises.mkdir(ROOT, { recursive: true });
 }
-async function readManifest() {
-  await ensureDir();
+async function readManifest(kind = 'thumbnail') {
+  await ensureDir(kind);
   try {
     const data = JSON.parse(await fs.promises.readFile(MANIFEST_PATH, 'utf8'));
     return Array.isArray(data.items) ? data.items.filter((x) => x && /^[a-f0-9]{32}$/.test(x.id) && /^[a-f0-9]{32}\.(?:mp4|webm|jpg|png|webp)$/.test(x.filename || '') && ['video','thumbnail'].includes(x.kind)) : [];
@@ -63,7 +73,7 @@ async function saveManifest(items) {
   await fs.promises.rename(temp, MANIFEST_PATH);
 }
 async function diskStats() {
-  if (!ENABLED) return { totalBytes: 0, freeBytes: 0 };
+  if (!STORAGE_AVAILABLE) return { totalBytes: 0, freeBytes: 0 };
   try {
     const s = await fs.promises.statfs(ROOT);
     const unit = Number(s.bsize || s.frsize || 1);
@@ -110,7 +120,14 @@ async function pruneOne(items, referencedIds) {
     return false;
   }
 }
-async function makeRoom(items, incomingBytes, referencedIds, pendingOnDisk = false) {
+async function makeRoom(items, incomingBytes, referencedIds, pendingOnDisk = false, kind = 'video') {
+  if (kind === 'thumbnail' && EPHEMERAL_THUMBNAILS_ENABLED && !ENABLED) {
+    const currentUsed = await usage(items);
+    if (currentUsed + incomingBytes > MAX_TOTAL_BYTES) {
+      throw new MediaError(507, 'Temporary thumbnail storage quota is full; increase MEDIA_MAX_BYTES or remove unused media.');
+    }
+    return { freedBytes: 0, usedBytes: currentUsed };
+  }
   const disk = await diskStats();
   if (!disk.totalBytes) throw new MediaError(503, 'Persistent disk capacity could not be verified; no old video was removed.');
   const reserve = reserveBytes(disk.totalBytes);
@@ -155,12 +172,12 @@ function publicEntry(x) {
 }
 
 async function uploadUnlocked(req, kind, referencedIds = []) {
-  ensureEnabled();
   if (!['video', 'thumbnail'].includes(kind)) throw new MediaError(400, 'Choose video or thumbnail.');
+  ensureEnabled(kind);
   const maxFile = kind === 'video' ? MAX_VIDEO_BYTES : MAX_IMAGE_BYTES;
   const contentLength = Number(req.headers['content-length'] || 0);
   if (contentLength > maxFile) throw new MediaError(413, `File is larger than the ${Math.round(maxFile / 1024 / 1024)} MB per-file limit.`);
-  const items = await readManifest();
+  const items = await readManifest(kind);
   const refs = new Set(referencedIds);
   const dailyCount = items.filter((x) => x.kind === 'video' && istDay(x.createdAt) === istDay()).length;
   if (kind === 'video' && dailyCount >= DAILY_VIDEO_LIMIT) throw new MediaError(429, `Daily video upload limit reached (${DAILY_VIDEO_LIMIT}).`);
@@ -192,7 +209,7 @@ async function uploadUnlocked(req, kind, referencedIds = []) {
     await fd.close();
     const detected = detectFile(head, kind);
     // The temporary file is already consuming disk space; reserve space check is adjusted.
-    await makeRoom(items, bytes, refs, true);
+    await makeRoom(items, bytes, refs, true, kind);
     const filename = `${id}${detected.ext}`;
     const finalPath = path.join(ROOT, filename);
     await fs.promises.rename(tempPath, finalPath);
@@ -233,7 +250,7 @@ async function storeGeneratedVideo(sourcePath, referencedIds = []) {
     try { await input.read(head, 0, head.length, 0); } finally { await input.close(); }
     const detected = detectFile(head, 'video');
 
-    const items = await readManifest();
+    const items = await readManifest('video');
     const dailyCount = items.filter((x) => x.kind === 'video' && istDay(x.createdAt) === istDay()).length;
     if (dailyCount >= DAILY_VIDEO_LIMIT) throw new MediaError(429, `Daily video limit reached (${DAILY_VIDEO_LIMIT}).`);
 
@@ -277,9 +294,10 @@ async function storeGeneratedVideo(sourcePath, referencedIds = []) {
 
 
 async function storedFile(id, expectedKind) {
-  ensureEnabled();
-  if (!/^[a-f0-9]{32}$/.test(String(id || '')) || !['video','thumbnail'].includes(expectedKind)) return '';
-  const entry = (await readManifest()).find((x) => x.id === id && x.kind === expectedKind && x.available);
+  if (!['video','thumbnail'].includes(expectedKind)) return '';
+  ensureEnabled(expectedKind);
+  if (!/^[a-f0-9]{32}$/.test(String(id || ''))) return '';
+  const entry = (await readManifest(expectedKind)).find((x) => x.id === id && x.kind === expectedKind && x.available);
   if (!entry) return '';
   const filePath = path.join(ROOT, entry.filename);
   try { if ((await fs.promises.stat(filePath)).isFile()) return filePath; } catch {}
@@ -290,23 +308,35 @@ async function status() {
   let items = [];
   let disk = { totalBytes: 0, freeBytes: 0 };
   let reason = '';
-  if (!process.env.MEDIA_DIR || !ROOT) reason = 'MEDIA_DIR is not set';
-  else if (process.env.MEDIA_ENABLED !== '1') reason = 'MEDIA_ENABLED is not 1';
+  const ephemeral = EPHEMERAL_THUMBNAILS_ENABLED && !ENABLED;
+  if (!ROOT) reason = 'MEDIA_DIR is not set';
+  else if (ephemeral) {
+    try {
+      await ensureDir('thumbnail');
+      disk = await diskStats();
+      items = await readManifest('thumbnail');
+    } catch (error) { reason = String(error && error.message || 'Temporary thumbnail storage is unavailable').slice(0, 160); }
+  } else if (process.env.MEDIA_ENABLED !== '1') reason = 'MEDIA_ENABLED is not 1';
   else if (!PERSISTENT_STORAGE_VERIFIED) reason = 'Persistent storage path/capacity has not been explicitly verified';
   else if (!MAX_TOTAL_BYTES) reason = 'MEDIA_MAX_BYTES is not set';
   else {
     try {
-      await ensureDir();
+      await ensureDir('video');
       disk = await diskStats();
-      if (disk.totalBytes) items = await readManifest();
+      if (disk.totalBytes) items = await readManifest('video');
       else reason = 'Disk capacity could not be measured at MEDIA_DIR';
     } catch (error) { reason = String(error && error.message || 'Storage is unavailable').slice(0, 160); }
   }
-  const enabled = ENABLED && MAX_TOTAL_BYTES > 0 && disk.totalBytes > 0;
+  const persistentEnabled = ENABLED && MAX_TOTAL_BYTES > 0 && disk.totalBytes > 0;
+  const ephemeralEnabled = ephemeral && MAX_TOTAL_BYTES > 0 && !reason;
+  const enabled = persistentEnabled || ephemeralEnabled;
   const usedBytes = enabled ? await usage(items) : 0;
   const dailyVideos = items.filter((x) => x.kind === 'video' && istDay(x.createdAt) === istDay()).length;
   return {
-    enabled, persistentStorageVerified: PERSISTENT_STORAGE_VERIFIED, reason, mountPath: ROOT || null,
+    enabled, thumbnailUploadsEnabled: enabled, videoUploadsEnabled: persistentEnabled,
+    persistentStorageVerified: PERSISTENT_STORAGE_VERIFIED, ephemeral: ephemeralEnabled,
+    warning: ephemeralEnabled ? 'Temporary thumbnail storage: files can disappear after restart or redeploy.' : '',
+    reason, mountPath: ROOT || null,
     usedBytes, maxBytes: MAX_TOTAL_BYTES, freeBytes: disk.freeBytes, diskBytes: disk.totalBytes,
     videoCount: items.filter((x) => x.available && x.kind === 'video').length,
     thumbnailCount: items.filter((x) => x.available && x.kind === 'thumbnail').length,
@@ -315,15 +345,15 @@ async function status() {
   };
 }
 async function list() {
-  const items = ENABLED ? await readManifest() : [];
+  const items = STORAGE_AVAILABLE ? await readManifest(ENABLED ? 'video' : 'thumbnail') : [];
   return items.slice().sort((a, b) => b.createdAt - a.createdAt).map(publicEntry);
 }
 async function send(req, res, id) {
   if (!['GET','HEAD'].includes(req.method)) { res.writeHead(405, { Allow: 'GET, HEAD' }); return res.end(); }
-  if (!ENABLED || !MAX_TOTAL_BYTES) { res.writeHead(404); return res.end('Not found'); }
+  if (!STORAGE_AVAILABLE || !MAX_TOTAL_BYTES) { res.writeHead(404); return res.end('Not found'); }
   if (!/^[a-f0-9]{32}$/.test(id)) { res.writeHead(404); return res.end('Not found'); }
   let entry;
-  try { entry = (await readManifest()).find((x) => x.id === id && x.available); } catch {}
+  try { entry = (await readManifest(ENABLED ? 'video' : 'thumbnail')).find((x) => x.id === id && x.available); } catch {}
   if (!entry) { res.writeHead(404); return res.end('Not found'); }
   const filePath = path.join(ROOT, entry.filename);
   let stat;

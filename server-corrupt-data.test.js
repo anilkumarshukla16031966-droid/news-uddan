@@ -29,8 +29,8 @@ test.before(async () => {
       PORT: '0', NODE_ENV: 'test', ADMIN_PASS: 'corrupt-test-password',
       DATA_DIR: dataDir, PRIVATE_BACKUP_DIR: path.join(dataDir, '.private-backups'),
       SITE_URL: 'http://127.0.0.1', NEWS_UDDAN_TEST_MODE: '1',
-      AUTO_NEWS_ENABLED: '0', AUTO_PUBLISH_ENABLED: '0', AUTO_TRANSLATION_ENABLED: '0',
-      TELEGRAM_ENABLED: '0', MEDIA_ENABLED: '0', ON_DEMAND_VIDEO_ENABLED: '0',
+      AUTO_NEWS_FORCE_ON: '0', AUTO_NEWS_ENABLED: '0', AUTO_PUBLISH_ENABLED: '0', AUTO_TRANSLATION_ENABLED: '0', ALLOW_OVERWRITE_UNRECOVERABLE_NEWS: '0',
+      TELEGRAM_ENABLED: '0', MEDIA_ENABLED: '0', MEDIA_EPHEMERAL_THUMBNAILS: '0', ON_DEMAND_VIDEO_ENABLED: '0',
     },
     stdio: ['ignore','pipe','pipe'],
   });

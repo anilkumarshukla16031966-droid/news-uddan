@@ -2,18 +2,18 @@
 
 ## पहले यह जान लें
 
-यह **अलग working copy** है। इसे live News Uddan site पर deploy नहीं किया गया है और इस build के लिए live data/settings में कोई बदलाव नहीं किया गया। पुराना ZIP और v2 source अलग तथा untouched हैं; इस isolated V3 copy के लिए GitHub-ready ZIP अलग से बनाया जाएगा। इसे production पर चलाने से पहले अपनी अलग समीक्षा और backup करें।
+यह **अलग working copy** है। इसे live News Uddan site पर deploy नहीं किया गया और live data/settings में कोई बदलाव नहीं हुआ। पुराना ZIP, v2 source और ad-fix candidate untouched हैं; uploads/autopost ON वाला V3 ZIP अलग file है। Production पर चलाने से पहले अलग staging में जाँचें।
 
 ## क्या बदला है
 
 - Admin form: headline और पूरी खबर अभी भी आवश्यक हैं; category और state वैकल्पिक हैं। दोनों खाली होने पर वे खाली ही सेव होते हैं—कोई default category/state assign नहीं होता।
 - Admin form में headline, optional category/state (blank पर blank ही), पूरी खबर, thumbnail file upload और manual image URL entry है। Kapil preset user द्वारा दिया headline, पूरी कहानी, चुनी हुई श्रेणी मनोरंजन, राज्य उत्तर प्रदेश, और `/images/kapil-panipuri-thumbnail.webp` स्वतः भरता है; publish से पहले details जाँचें। यह fixed default नहीं है—preset ही ये स्पष्ट चयन लागू करता है। इसे deploy होने के बाद URL से attach किया जा सकता है।
 - RSS thumbnail उपलब्ध हो तो wire story में वह दिखती है; image न मिले/लोड न हो तो branded News Uddan graphic fallback आता है (यह वास्तविक news photo नहीं है)। Original feed image की source/reference link article पर दिखाई जाती है.
-- पुरानी खबरों के लिए search, selected story का Edit link और उसी story की thumbnail replace/remove. Supplied Kapil photo compressed WebP static asset (1376×768, लगभग 121 KB) के रूप में bundle में है। Thumbnail file upload का private Cloudflare R2 adapter मौजूद है, पर `R2_MEDIA_ENABLED=0` default है; credentials और bucket verify किए बिना upload OFF रहेगा। URL से hosted image/static asset attach करने के लिए R2 आवश्यक नहीं। Local video media अलग persistent-disk gate के पीछे ही रहता है.
+- पुरानी खबरों के लिए search, selected story का Edit link और उसी story की thumbnail replace/remove. Supplied Kapil photo compressed WebP static asset (1376×768, लगभग 121 KB) के रूप में bundle में है। Thumbnail file upload temporary local storage पर ON है (256 MiB total, 10 MiB/image); Render restart/redeploy पर photos मिट सकती हैं। Durable private R2 adapter अलग है और `R2_MEDIA_ENABLED=0` रहता है। Hosted image URL/static asset से attach करने के लिए R2 आवश्यक नहीं। Video storage अलग persistent-disk gate के पीछे OFF है.
 - Delete route बंद है। नई खबरें existing `own-news.json` list में append/prepend होती हैं; edit उसी ID पर होता है। Restore/cloud restore ID से merge करता है और existing story को backup वाली पुरानी copy से overwrite नहीं करता।
 - Byline नया हो तो fixed/default **News Uddan Team** है; हर पोस्ट पर byline नहीं पूछा जाता।
 - Source text `title`/`desc` में सुरक्षित रहता है। Hindi source पर translation नहीं बनती; non-Hindi source के लिए केवल Hindi reader translation माँगी जाती है। पुराने English/Awadhi reader translations Admin से content edit करने पर stale हों तो carry-forward नहीं होते।
-- Private atomic snapshots/recovery `DATA_DIR/.private-backups` में रखे जाते हैं, owner-only mode के साथ। Unreadable primary news/settings/analytics file और बिना valid recovery snapshot की स्थिति में overwrite/backup block होता है; Admin readiness यह दिखाती है। Settings save blocked हो तो पुरानी in-memory values restore होकर Admin error दिखाता है।
+- Private atomic snapshots/recovery `DATA_DIR/.private-backups` में owner-only mode के साथ होते हैं। User की अनुमति के अनुसार, unreadable `own-news.json` और बिना recovery copy की स्थिति में raw file पहले private backup में copy होती है, फिर नई खबरों की saving जारी रह सकती है; पुरानी खबरें recover न हों, यह संभव है। `settings.json` (जिसमें ad settings हैं) और analytics पर यह fallback लागू नहीं होता; उनके writes fail-closed रहते हैं। `DATA_DIR` writable न हो तो news save अब भी fail होगा।
 - Missing ad/contact values के लिए user-requested defaults हैं; saved custom values और जानबूझकर blank overrides कायम रहते हैं.
 
 ## Admin और local run
@@ -48,7 +48,7 @@ module.exports = {
 
 ## Thumbnail/media upload
 
-इस build में thumbnails के लिए private Cloudflare R2 adapter है; यह **default OFF** है और live account से अभी जुड़ा नहीं है। Bucket public करने या `r2.dev` URL पर निर्भर होने की जरूरत नहीं—News Uddan server private bucket से image लाकर `/media/r2/...` पर serve करता है। Video upload अभी भी अलग local persistent-disk gate के पीछे है और R2 adapter video के लिए नहीं है.
+इस V3 build में file से thumbnail upload **temporary local storage पर ON** है (`MEDIA_EPHEMERAL_THUMBNAILS=1`, default कुल सीमा 256 MiB, प्रति image 10 MiB)। Render Free restart/redeploy पर ये files मिट सकती हैं; यह persistent storage या backup नहीं है। यह user-approved thumbnail-only mode है; इससे video upload चालू नहीं होता। `MEDIA_ENABLED=0` और `MEDIA_PERSISTENT_STORAGE_VERIFIED=0` ही रहते हैं। R2 adapter अलग है, default OFF और अभी किसी live account से जुड़ा नहीं। R2 configure हो तो server private bucket से image लाकर `/media/r2/...` पर serve करता है; bucket public या `r2.dev` जरूरी नहीं।
 
 Cloudflare Dashboard में dedicated R2 bucket बनाकर S3 API token को उसी bucket तक सीमित करें और **Object Read & Write** permissions दें। Cloudflare की current setup guide R2 को activate/purchase करने की मांग करती है; free allowance को “unlimited” या guaranteed zero-cost न मानें. फिर Render service के Environment में ये variables set करें:
 
@@ -66,7 +66,7 @@ Keys केवल hosting Environment/secret store में रखें—chat
 
 Cloudflare R2 free allowance सीमित है: 10 GB-month storage, 1 million Class A और 10 million Class B operations/month; overage billable हो सकता है. R2 technical bucket capacity “unlimited” बताने का अर्थ unlimited free use नहीं है. Production bucket पर usage/billing alerts रखें; यह code provider-side spending cap नहीं बनाता. Official docs: [R2 pricing](https://developers.cloudflare.com/r2/pricing/) · [R2 API token setup](https://developers.cloudflare.com/r2/api/tokens/).
 
-`R2` केवल images के लिए है; news JSON, settings और analytics Render app के data store में ही रहते हैं. Render Free filesystem persistent नहीं है, इसलिए R2 जोड़ने मात्र से पूरी site data durable नहीं होती. Existing local media/video upload को चालू करने के लिए अलग verified persistent disk चाहिए. Image reference हटाने से R2 object delete नहीं होता.
+R2 केवल images के लिए है; news JSON, settings और analytics Render app के data store में ही रहते हैं। R2 credentials न होने पर ऊपर दिया temporary local thumbnail mode इस्तेमाल हो सकता है, पर restart/redeploy पर photos खो सकती हैं। R2 configure करने से भी news JSON/settings durable नहीं होते। Video upload अब भी verified persistent-disk gate के पीछे OFF है। Image reference हटाने से R2 object delete नहीं होता।
 
 ## Telegram command workflow
 
@@ -111,7 +111,7 @@ Default में OFF। Private backup केवल तभी attempt होग
 
 ## Scheduled publishing / video
 
-- इस अलग V3 build में user request के अनुसार 8-slot prewritten evergreen/template publisher opt-in है: fresh install में `AUTO_NEWS_ENABLED=1` और `autoNews=1` है। ये verified current headlines नहीं हैं। Existing settings file में `autoNews=0` हो तो Admin setting भी ON करें।
+- V3 में user request के अनुसार 8-slot prewritten evergreen/template publisher ON है। `AUTO_NEWS_FORCE_ON=1` पुरानी saved `autoNews=0` preference को केवल memory में ON करता है; ads/settings file नहीं लिखता। ये verified current headlines नहीं हैं। Render Free sleep/spin-down कर सकती है और local JSON/photos persistent नहीं हैं, इसलिए exact timing/durability की guarantee नहीं।
 - Render Free service sleep/spin-down कर सकती है और local news JSON persistent नहीं है; इसलिए exact timing और long-term news retention की guarantee नहीं। इस package का Render Blueprint अलग `news-uddan-v3-staging` service और `autoDeploy: false` उपयोग करता है—production service को replace न करें।
 - `AUTO_PUBLISH_ENABLED=0`, `AUTO_VIDEO_ENABLED=0` और `ON_DEMAND_VIDEO_ENABLED=0` default हैं।
 - चुना हुआ initial video mode **silent/caption-only** है; किसी user voice का उपयोग/clone नहीं होता। On-demand MP4 15 सेकंड का still-thumbnail + captions builder है।
@@ -126,4 +126,4 @@ npm test
 
 Tests temporary folders और isolated offline child servers इस्तेमाल करते हैं। Server integration suite में external RSS refresh/scheduled jobs बंद रहते हैं। Test page HTML में ad code string inspect हो सकता है, लेकिन ad scripts fetch या execute नहीं होते।
 
-QA report के बाद अलग GitHub-ready ZIP बनाया जाता है; उसमें runtime `data/`, secrets, `.env`, uploads या live news records शामिल नहीं होंगे। कोई live deployment/data change authorize नहीं है।
+QA report के बाद अलग GitHub-ready ZIP बनाया जाता है; उसमें runtime `data/`, secrets, `.env`, uploads या live news records शामिल नहीं होंगे। यह V3 build deploy नहीं हुआ है। Kapil वाली एक खबर के लिए पहले मिली अनुमति केवल उसी post तक सीमित है; उसकी live publishing/image delivery verify नहीं हुई है।

@@ -12,7 +12,9 @@ const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'news-uddan-auto-on-'));
 const dataDir = path.join(scratch, 'data');
 fs.mkdirSync(dataDir, { recursive: true });
 fs.writeFileSync(path.join(dataDir, 'own-news.json'), JSON.stringify({ items: [] }));
-fs.writeFileSync(path.join(dataDir, 'settings.json'), JSON.stringify({ autoNews: '1' }));
+const settingsFile = path.join(dataDir, 'settings.json');
+const settingsBytes = JSON.stringify({ autoNews: '0', adTop: 'preserve-ad-setting' });
+fs.writeFileSync(settingsFile, settingsBytes);
 fs.writeFileSync(path.join(dataDir, 'analytics.json'), JSON.stringify({ totalViews: 0, days: {}, since: Date.now() }));
 
 let child;
@@ -26,9 +28,9 @@ test.before(async () => {
     PORT: '0', NODE_ENV: 'test', ADMIN_PASS: 'auto-workflow-test-password',
     DATA_DIR: dataDir, PRIVATE_BACKUP_DIR: path.join(dataDir, '.private-backups'),
     SITE_URL: 'http://127.0.0.1', NEWS_UDDAN_TEST_MODE: '1',
-    // Deliberately unset AUTO_NEWS_ENABLED to verify V3's opted-in default.
+    // Deliberately unset both publisher env flags to verify V3's force-on default.
     AUTO_PUBLISH_ENABLED: '0', AUTO_TRANSLATION_ENABLED: '0',
-    TELEGRAM_ENABLED: '0', ON_DEMAND_VIDEO_ENABLED: '0', MEDIA_ENABLED: '0', R2_MEDIA_ENABLED: '0',
+    TELEGRAM_ENABLED: '0', ON_DEMAND_VIDEO_ENABLED: '0', MEDIA_ENABLED: '0', MEDIA_EPHEMERAL_THUMBNAILS: '0', R2_MEDIA_ENABLED: '0',
   };
   child = spawn(process.execPath, [path.join(root, 'server.js')], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
   await new Promise((resolve, reject) => {
@@ -68,7 +70,7 @@ function adminFetch(urlPath, options = {}) {
   });
 }
 
-test('V3 default template opt-in reports enabled and publishes only due, idempotent daily slots', async () => {
+test('V3 autopost force-on overrides old autoNews=0 in memory and publishes due slots without rewriting ad settings', async () => {
   const adminPage = await adminFetch('/admin');
   assert.equal(adminPage.status, 200);
   assert.match(await adminPage.text(), /<option value="1" selected>चालू — template लेख, verified current headlines नहीं<\/option>/);
@@ -91,4 +93,5 @@ test('V3 default template opt-in reports enabled and publishes only due, idempot
   assert.match(secondFill.headers.get('location'), /ok=auto0$/);
   const afterRetry = JSON.parse(fs.readFileSync(path.join(dataDir, 'own-news.json'), 'utf8')).items;
   assert.equal(afterRetry.length, due);
+  assert.equal(fs.readFileSync(settingsFile, 'utf8'), settingsBytes, 'auto-pilot must not rewrite ad settings');
 });

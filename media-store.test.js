@@ -35,10 +35,10 @@ function fakeMp4(size, marker) {
   return b;
 }
 
-test('Media writes stay off unless an operator explicitly verifies persistent storage', () => {
+test('Persistent/video storage stays off unless an operator explicitly verifies a persistent mount', () => {
   const unverified = spawnSync(process.execPath, ['-e', `const m=require(${JSON.stringify(path.join(__dirname,'media-store.js'))}); console.log(m.enabled()?'enabled':'disabled')`], {
     encoding: 'utf8',
-    env: { ...process.env, MEDIA_ENABLED: '1', MEDIA_PERSISTENT_STORAGE_VERIFIED: '0', MEDIA_DIR: path.join(scratch,'unverified'), MEDIA_MAX_BYTES: '100' },
+    env: { ...process.env, MEDIA_ENABLED: '1', MEDIA_PERSISTENT_STORAGE_VERIFIED: '0', MEDIA_EPHEMERAL_THUMBNAILS: '0', MEDIA_DIR: path.join(scratch,'unverified'), MEDIA_MAX_BYTES: '100' },
   });
   assert.equal(unverified.status, 0);
   assert.match(unverified.stdout, /disabled/);

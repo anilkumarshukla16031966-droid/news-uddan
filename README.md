@@ -13,10 +13,10 @@ Older feature notes and QA reports are historical snapshots; this README, `READM
 ## Important status
 
 - No live News Uddan data was edited and this project has not been deployed.
-- The requested 8-slot prewritten-template publisher is opted in for V3 staging (`AUTO_NEWS_ENABLED=1`); it is not a current-headline feed and Render Free may sleep. R2 thumbnails remain OFF until bucket-scoped credentials are configured; Telegram, translation and video remain fail-closed.
+- The requested 8-slot prewritten-template publisher is ON in V3 (`AUTO_NEWS_FORCE_ON=1`); it is not a current-headline feed and Render Free may sleep. It turns the preference on in memory without rewriting ad settings. Temporary local thumbnail uploads are ON (photos may vanish on restart/redeploy); R2, translation and video remain OFF until separately configured.
 - The included translation-provider file is a nonfunctional adapter template. Non-Hindi stories are not published without a working Hindi translation.
 - Telegram messages only publish after an allowlisted private account sends an explicit `/publish` (or `/video` for the separately gated silent-caption mode).
 - Persistent media cleanup is disabled until an operator verifies the actual mount/capacity and sets the explicit verification flag.
-- The ZIP is intended to contain project files at its root; it does not contain runtime `data/`, settings, private backups, media, credentials, or the user’s live news.
+- The ZIP contains project files under one top-level folder; it excludes runtime `data/`, settings, private backups, user uploads, credentials and live news. It includes the bundled compressed Kapil thumbnail asset.
 
 This project has no external dependencies; Node.js 18 or newer is required.

@@ -11,5 +11,23 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      - key: AUTO_NEWS_FORCE_ON
+        value: "1"
       - key: AUTO_NEWS_ENABLED
         value: "1"
+      - key: ALLOW_OVERWRITE_UNRECOVERABLE_NEWS
+        value: "1"
+      - key: MEDIA_EPHEMERAL_THUMBNAILS
+        value: "1"
+      - key: MEDIA_DIR
+        value: ./data/media
+      - key: MEDIA_MAX_BYTES
+        value: "268435456"
+      - key: MEDIA_MAX_IMAGE_BYTES
+        value: "10485760"
+      - key: MEDIA_ENABLED
+        value: "0"
+      - key: MEDIA_PERSISTENT_STORAGE_VERIFIED
+        value: "0"
+      - key: R2_MEDIA_ENABLED
+        value: "0"

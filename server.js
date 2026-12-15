@@ -45,7 +45,11 @@ const TELEGRAM_DRAFTS_FILE = path.join(DATA_DIR, 'telegram-drafts.json');
 // Admin password — Render me env var ADMIN_PASS se badal sakte hain
 const ADMIN_PASS = String(process.env.ADMIN_PASS || '').trim();
 const AUTO_PUBLISH_ENABLED = String(process.env.AUTO_PUBLISH_ENABLED || '0') === '1';
-const AUTO_NEWS_ENABLED = String(process.env.AUTO_NEWS_ENABLED || '1') === '1';
+const AUTO_NEWS_FORCE_ON = String(process.env.AUTO_NEWS_FORCE_ON || '1') === '1';
+const AUTO_NEWS_ENABLED = AUTO_NEWS_FORCE_ON || String(process.env.AUTO_NEWS_ENABLED || '0') === '1';
+// User opted to keep new posts working if an unreadable own-news file has no recovery copy.
+// The raw previous file is first copied to the private backup directory; ads/settings are not touched.
+const ALLOW_OVERWRITE_UNRECOVERABLE_NEWS = String(process.env.ALLOW_OVERWRITE_UNRECOVERABLE_NEWS || '1') === '1';
 const AUTO_TRANSLATION_ENABLED = String(process.env.AUTO_TRANSLATION_ENABLED || '0') === '1';
 const TELEGRAM_ENABLED = String(process.env.TELEGRAM_ENABLED || '0') === '1';
 const NEWS_INGEST_TOKEN = String(process.env.NEWS_INGEST_TOKEN || '');
@@ -2013,9 +2017,7 @@ function seedDailyDesk() {
     // Keep every published news row. Storage cleanup is limited to old video files only.
     saveOwn();
   }
-  if (!settings.lastAutoDay) settings.lastAutoDay = '';
-  settings.lastAutoDay = ymd;
-  saveSettings(true);
+  // Slot IDs in own-news are the idempotence record; do not rewrite settings/ad data for the scheduler.
   return added;
 }
 
@@ -2139,8 +2141,19 @@ function loadFromDisk() {
     ownNewsSafeToWrite = true;
     console.log(`[store] ${ownNews.length} apni khabren loaded`);
   } else if (fs.existsSync(OWN_FILE)) {
-    ownNewsSafeToWrite = false;
-    console.error('[store] own-news file exists but could not be validated/recovered; writes are blocked to avoid overwriting news');
+    if (ALLOW_OVERWRITE_UNRECOVERABLE_NEWS) {
+      try {
+        privateData.backupFiles(OWN_FILE, PRIVATE_BACKUP_DIR, 'own-news', 16);
+        ownNewsSafeToWrite = true;
+        console.warn('[store] unreadable own-news file copied to private backup; new posts are allowed, but old stories may not be recoverable');
+      } catch (error) {
+        ownNewsSafeToWrite = false;
+        console.error(`[store] could not privately back up unreadable own-news file; writes remain blocked: ${error.message}`);
+      }
+    } else {
+      ownNewsSafeToWrite = false;
+      console.error('[store] own-news file exists but could not be validated/recovered; writes are blocked to avoid overwriting news');
+    }
   }
   const st = privateData.loadJsonRecover(SETTINGS_FILE, null, {
     backupDir: PRIVATE_BACKUP_DIR, label: 'settings', validate: (x) => !!x && typeof x === 'object' && !Array.isArray(x),
@@ -2152,6 +2165,8 @@ function loadFromDisk() {
     settingsSafeToWrite = false;
     console.error('[store] settings file exists but could not be validated/recovered; settings writes are blocked');
   }
+  // Enabling the template autopilot changes only this in-memory preference; it does not rewrite ad settings.
+  if (AUTO_NEWS_FORCE_ON && AUTO_NEWS_ENABLED) settings.autoNews = '1';
 }
 
 let saveTimer = null;
@@ -3358,7 +3373,7 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
     <h2><span class="b"></span>🤖 रोज़ 8 prewritten लेख (template auto-pilot)</h2>
     <div style="font-size:13.5px;line-height:1.8;color:#33414a;margin-bottom:10px">
       ${!AUTO_NEWS_ENABLED || settings.autoNews === '0'
-        ? '⏸️ ऑटो-पब्लिश बंद है; Environment flag और Admin opt-in दोनों चाहिए।'
+        ? '⏸️ ऑटो-पब्लिश बंद है; Environment में AUTO_NEWS_ENABLED=1 या AUTO_NEWS_FORCE_ON=1 और Admin setting चालू रखें।'
         : `✅ <b>चालू</b> — आठ पहले से लिखे evergreen/template लेख schedule पर publish होंगे; ये verified ताज़ा headlines नहीं हैं।<br>
            आज अब तक: <b>${autoToday().filter((x) => x.published).length} / 8</b> template लेख publish`}
     </div>
@@ -3515,7 +3530,7 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
           <option value="1"${AUTO_NEWS_ENABLED && settings.autoNews !== '0' ? ' selected' : ''}${AUTO_NEWS_ENABLED ? '' : ' disabled'}>चालू — template लेख, verified current headlines नहीं</option>
           <option value="0"${!AUTO_NEWS_ENABLED || settings.autoNews === '0' ? ' selected' : ''}>बंद</option>
         </select>
-        <div class="hint">V3 में user request के अनुसार template autopilot opt-in है। Render Environment में AUTO_NEWS_ENABLED=1 और Admin setting चालू होनी चाहिए। Render Free पर sleep/durable-data limitations के कारण schedule या saved news की guarantee नहीं है।</div></div>
+        <div class="hint">V3 में user request के अनुसार template autopilot default ON है (<code>AUTO_NEWS_FORCE_ON=1</code>)। पुरानी saved <code>autoNews=0</code> preference startup पर केवल memory में ON होती है; autopilot अपने-आप settings/ad file नहीं लिखता। इस running process में Admin से बंद किया जा सकता है; restart पर force-on फिर लागू होगा। ये verified current headlines नहीं हैं। Render Free sleep/ephemeral-data के कारण schedule या saved news की guarantee नहीं है।</div></div>
       <div class="f"><label>AdSense / ads.txt seller records</label>
         <textarea name="adsTxt" placeholder="${esc(DEFAULT_ADS_TXT)}">${esc(settings.adsTxt || '')}</textarea>
         <div class="hint">यह /ads.txt पर दिखेगा। AdSense seller record को अपने AdSense account में दिए गए record से मिलाएँ; Adsterra/दूसरे network के records उनके dashboard से अलग मिलते हैं।</div></div>
@@ -3565,7 +3580,7 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
 // Search and one-form direct thumbnail upload; article data is submitted only after upload succeeds.
 (function(){
   var qs=new URLSearchParams(location.search), alertBox=document.getElementById('formAlert');
-  var messages={missing:'शीर्षक और खबर का विवरण भरें।',category:'एक वैध कैटेगरी चुनें।',state:'एक वैध राज्य चुनें।',translations:'Hindi translation service configure नहीं है; गैर-हिंदी खबर publish नहीं हुई।',language:'भाषा पहचान नहीं हुई; provider configure करें या मूल भाषा में साफ़ text दें।',image:'Thumbnail URL/फाइल वैध नहीं है।',save:'खबर सुरक्षित नहीं हुई; पुराना data बदला नहीं गया।',settings:'Settings save नहीं हुईं; पुरानी values बदली नहीं गईं। Storage permissions/space जाँचें और जरूरत पर private backup से recover करें.',restore:'Restore पूरा नहीं हुआ; किसी store की earlier merge आंशिक रूप से बची हो सकती है। Readiness जाँचें और private backup सुरक्षित रखें.',analytics:'Analytics restore सुरक्षित नहीं हुई; मौजूदा analytics नहीं बदली गई।',"delete-disabled":'खबर हटाना बंद है; Edit का उपयोग करें।',"edit-missing":'यह खबर नहीं मिली; सूची से सही Edit चुनें।',"media-disabled":'Thumbnail storage चालू नहीं है।'};
+  var messages={missing:'शीर्षक और खबर का विवरण भरें।',category:'एक वैध कैटेगरी चुनें।',state:'एक वैध राज्य चुनें।',translations:'Hindi translation service configure नहीं है; गैर-हिंदी खबर publish नहीं हुई।',language:'भाषा पहचान नहीं हुई; provider configure करें या मूल भाषा में साफ़ text दें।',image:'Thumbnail URL/फाइल वैध नहीं है या यह build/photo route deploy नहीं हुआ।',save:'खबर सुरक्षित नहीं हुई; पुराना data बदला नहीं गया। Admin Readiness में Local/private data health देखें और hosting Logs में [store]/[save] error जाँचें; data files reset न करें।',settings:'Settings save नहीं हुईं; पुरानी values बदली नहीं गईं। Storage permissions/space जाँचें और जरूरत पर private backup से recover करें.',restore:'Restore पूरा नहीं हुआ; किसी store की earlier merge आंशिक रूप से बची हो सकती है। Readiness जाँचें और private backup सुरक्षित रखें.',analytics:'Analytics restore सुरक्षित नहीं हुई; मौजूदा analytics नहीं बदली गई।',"delete-disabled":'खबर हटाना बंद है; Edit का उपयोग करें।',"edit-missing":'यह खबर नहीं मिली; सूची से सही Edit चुनें।',"media-disabled":'Thumbnail storage चालू नहीं है।'};
   var err=qs.get('err');if(err&&messages[err]&&alertBox){alertBox.textContent=messages[err];alertBox.style.display='block';}
   if(qs.has('edit')){setTimeout(function(){var f=document.getElementById('storyForm');if(f)f.scrollIntoView({behavior:'smooth',block:'start'});},80);}
   var search=document.getElementById('ownNewsSearch');
@@ -3578,7 +3593,7 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
     var tr=d.translationEnabled&&d.translationReady?'Hindi auto-translation: ready (original is kept).':'Hindi auto-translation: not configured; non-Hindi publish is blocked.';
     var data=d.dataWriteSafe?'Local/private data health: OK.':'Local/private data safety check failed; writes and backups are blocked. Recover/check storage first.';
     var st=d.storage||{};
-    var media=st.enabled?(st.provider==='cloudflare-r2'?'Thumbnail storage: R2 environment settings present · max '+Math.round((st.maxBytes||0)/1024/1024)+' MB/file · connection is checked during upload; free monthly usage is limited and overage may be billed.':'Media upload: ON · '+Math.round((st.freeBytes||0)/1024/1024)+' MB free · max '+Math.round((st.maxBytes||0)/1024/1024)+' MB.'):'Media upload: OFF · '+(st.reason||'persistent storage is not verified');
+    var media=st.enabled?(st.provider==='cloudflare-r2'?'Thumbnail storage: R2 environment settings present · max '+Math.round((st.maxBytes||0)/1024/1024)+' MB/file · connection is checked during upload; free monthly usage is limited and overage may be billed.':st.ephemeral?'Thumbnail upload: ON · temporary local storage; files may disappear after restart/redeploy · max '+Math.round((st.maxBytes||0)/1024/1024)+' MB total.':'Media upload: ON · '+Math.round((st.freeBytes||0)/1024/1024)+' MB free · max '+Math.round((st.maxBytes||0)/1024/1024)+' MB.'):'Media upload: OFF · '+(st.reason||'storage is not configured');
     var tg=d.telegramConfigured?'Telegram: configuration flags present; webhook/bot reachability not verified.':'Telegram: OFF / credentials or allowlist not configured.';
     var vd=d.onDemandVideo||{};
     var video=vd.ready?'Silent caption video prerequisites pass; daily cap '+((vd.storage&&vd.storage.dailyVideoLimit)||3)+'.':'Silent caption video: OFF / '+(vd.reason||'prerequisites not ready');
@@ -3643,6 +3658,7 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
     var s=d.storage||{};storageEnabled=!!s.enabled;
     if(!storageEnabled){setStatus('Thumbnail upload बंद है: '+(s.reason||'R2 credentials/configuration नहीं है')+'. बिना फोटो के post कर सकते हैं।',false);return;}
     if(s.provider==='cloudflare-r2'){setStatus('R2 settings मौजूद हैं · image max '+Math.round((s.maxBytes||0)/1024/1024)+' MB · upload पर connection/credentials जाँचे जाएँगे। Free quota सीमित है; overage billable हो सकता है।',true);return;}
+    if(s.ephemeral){setStatus('Photo uploads चालू · temporary storage है; Render restart/redeploy पर photos हट सकती हैं। प्रति photo max 10 MB.',false);return;}
     setStatus('Thumbnail storage चालू · '+Math.round((s.freeBytes||0)/1024/1024)+' MB free · image max 10 MB.',true);
   }).catch(function(){storageEnabled=false;setStatus('Storage status नहीं मिला; upload सुरक्षित रूप से बंद रखा गया है।',false);});
   function encodeCanvas(canvas,type,quality){return new Promise(function(resolve){canvas.toBlob(resolve,type,quality);});}
