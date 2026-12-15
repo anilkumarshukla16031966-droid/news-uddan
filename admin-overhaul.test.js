@@ -14,12 +14,26 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;
 const categories = { trending:{label:'Trending'}, top:{label:'टॉप न्यूज़'}, amethi:{label:'अमेठी'}, manoranjan:{label:'मनोरंजन'} };
 const states = [['uttar-pradesh','उत्तर प्रदेश','Uttar Pradesh'],['bihar','बिहार','Bihar']];
 
-test('Admin story form is simplified and has direct file upload, no URL or extra source/video fields', () => {
+test('Admin story form supports file upload and manual thumbnail URLs without extra source/video fields', () => {
   const html = admin.renderStoryForm({ categories, states, esc });
   assert.match(html, /name="title"/);
   assert.match(html, /name="category"/);
   assert.match(html, /name="state"/);
+  assert.match(html, /name="title" required/);
+  assert.match(html, /name="desc" required/);
+  assert.match(html, /id="storyDescriptionInput"/);
+  assert.match(html, /id="storyCategoryInput" name="category"/);
+  assert.match(html, /id="storyStateInput" name="state"/);
+  assert.doesNotMatch(html, /<select name="category" required|<select name="state" required/);
+  assert.match(html, /कैटेगरी \(वैकल्पिक\)/);
+  assert.match(html, /राज्य \(वैकल्पिक\)/);
   assert.match(html, /type="file"/);
+  assert.match(html, /name="image" type="text"/);
+  assert.match(html, /id="copyThumbUrl"/);
+  assert.match(html, /id="useKapilStoryPreset"/);
+  assert.match(html, /Kapil की पूरी खबर \+ thumbnail भरें/);
+  assert.match(html, /मनोरंजन, उत्तर प्रदेश और thumbnail भरेंगे; publish से पहले जाँचें/);
+  assert.match(html, /kapil-panipuri-thumbnail\.webp/);
   assert.match(html, /News Uddan Team/);
   assert.doesNotMatch(html, /name="locality"|name="district"|name="category2"|name="sourceUrl"|name="videoUrl"|name="link"|name="titleEn"/);
   assert.doesNotMatch(html, /type="url"/);

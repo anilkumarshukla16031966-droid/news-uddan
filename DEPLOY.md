@@ -1,14 +1,16 @@
-# Deployment status — News Uddan Admin Workflow v2
+# Deployment status — News Uddan Admin Workflow v3
 
-This is a separate build. No deployment, live settings change, GitHub write, Telegram webhook registration, or live news edit was performed.
+This is a separate working copy. No deployment, live settings change, GitHub write, Cloudflare bucket creation, credential entry, or live news edit was performed. The v3 ZIP is separate; the original ZIP and earlier ad-fix candidate remain untouched.
 
 Before a production rollout:
 
-1. Preserve the existing repository/data and create a separate branch or staging service. Do not upload this ZIP over the live project.
-2. Read `README-ADMIN-WORKFLOW-HI.md` and `QA-REPORT-ADMIN-V2.md`.
+1. Preserve the existing repository/data and use a separate branch or staging service. Do not upload this source over the live project.
+2. Read `README-ADMIN-WORKFLOW-HI.md` and `QA-REPORT-ADMIN-V3.md`.
 3. Configure a strong `ADMIN_PASS` in the hosting secret store.
-4. Verify host persistence, `DATA_DIR`, migration/restore plan, and private backups before production use.
-5. Keep translation, Telegram, media, scheduled publishing, and video disabled until each separate prerequisite has been configured and tested.
-6. Never put bot tokens, passwords, API keys, OTPs, private backups, or user news data in chat or a public repository.
+4. Back up and verify the current news/settings/analytics persistence and rollback plan. R2 stores thumbnails only; it does not make the app's local JSON data durable.
+5. To use thumbnails on Render Free, create/configure the separate Cloudflare R2 bucket and put the bucket-scoped secrets from `.env.example` into Render Environment. The adapter stays OFF until `R2_MEDIA_ENABLED=1` and all credentials are valid. R2 usage is limited by its free allowance; usage beyond it may be billable.
+6. The user requested re-enabling the existing 8-slot publisher. This V3 staging Blueprint opts into prewritten evergreen/template articles, not verified current headlines. Render Free may sleep and has ephemeral local files, so exact schedule and long-term news retention are not guaranteed. Validate in staging before deciding on production.
+7. Keep translation, Telegram and video generation disabled until their own prerequisites are configured.
+8. Never put bot tokens, passwords, API keys, OTPs, private backups, or user news data in chat or a public repository.
 
-`render.yaml` is inherited service metadata; its presence is not authorization to deploy. The project is not known to have a verified persistent disk or translation provider. Telegram and video are not live.
+`render.yaml` creates `news-uddan-v3-staging` with `autoDeploy: false`; it is not a production rollout instruction. This workspace has no authorized Render/GitHub/Cloudflare account access. A deployment, external bucket connection, or live upload requires the account owner to configure the host/repository and then verify staging before production.

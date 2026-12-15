@@ -1,7 +1,7 @@
 {
-  "name": "news-uddan-admin-workflow-v2",
-  "version": "2.0.0",
-  "description": "News Uddan — separate, non-deployed Admin workflow build with private data safeguards (zero dependencies).",
+  "name": "news-uddan-admin-workflow-v3",
+  "version": "3.0.0",
+  "description": "News Uddan — isolated Admin workflow copy with optional category/state and private data safeguards (zero dependencies).",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",

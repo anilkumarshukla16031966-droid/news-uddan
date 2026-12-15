@@ -207,6 +207,13 @@ test('Search sits above Edit controls; saved provider code stays in the placemen
   assert.match(html, /name="tgPhone" value="919628735293"/);
   assert.ok(html.includes('test-top-728'));
   assert.ok(html.includes('test-mobile-320'));
+  assert.ok(html.includes('एक नाम, दो ठेले और कपिल की पानीपुरी'));
+  assert.ok(html.includes('categoryInput.value=\'manoranjan\''));
+  assert.ok(html.includes('stateInput.value=\'uttar-pradesh\''));
+  assert.ok(html.includes('अमेठी ज़िले के भोये गाँव में कपिल'));
+  assert.ok(html.includes('डबल-लॉगिन वाली बेईमानी'));
+  assert.ok(html.includes('भोये से गुजरें, तो कपिल की पानीपुरी'));
+  assert.ok(html.includes('/images/kapil-panipuri-thumbnail.webp'));
   const articleHtml = await (await fetch(`${baseUrl}/news/own-sentinel`)).text();
   assert.ok(articleHtml.includes('atOptions ='));
   assert.ok(articleHtml.includes('https://ads.example/22/test-top-728'));
@@ -367,13 +374,77 @@ test('Thumbnail upload is authenticated; editing changes only the selected story
   assert.equal(readOwnNews().length, 2);
 });
 
-test('Legacy scheduled publisher is disabled even if persisted settings say autoNews=1', async () => {
+test('Legacy scheduled publisher is disabled even if persisted settings say autoNews=1; slot times are IST-correct', async () => {
   const status = await adminFetch('/admin/auto');
   assert.equal(status.status, 200);
   const body = await status.json();
   assert.equal(body.auto, false);
+  assert.equal(body.total, 8);
+  const istSlots = body.slots.map((x) => new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(x.at)));
+  assert.deepEqual(istSlots, ['05:00','07:30','10:00','12:30','15:00','17:30','20:00','22:00']);
   const before = readOwnNews().length;
   const fill = await adminFetch('/admin/autofill');
   assert.match(fill.headers.get('location'), /ok=auto0/);
   assert.equal(readOwnNews().length, before);
+});
+
+test('Admin accepts blank category and state without applying defaults, while keeping title and description required', async () => {
+  const page = await (await adminFetch('/admin')).text();
+  assert.match(page, /कैटेगरी \(वैकल्पिक\)/);
+  assert.match(page, /राज्य \(वैकल्पिक\)/);
+  assert.doesNotMatch(page, /<select name="category" required|<select name="state" required/);
+
+  const created = await adminFetch('/admin/add', {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: form({ title: 'बिना श्रेणी और राज्य की खबर', desc: 'यह हिन्दी खबर दोनों चयन खाली रखकर सेव की गई।', category: '', state: '', image: '' }),
+  });
+  assert.equal(created.status, 302);
+  assert.equal(created.headers.get('location'), '/admin?ok=1');
+  const story = readOwnNews().find((item) => item.title === 'बिना श्रेणी और राज्य की खबर');
+  assert.ok(story);
+  assert.equal(story.category, '');
+  assert.deepEqual(story.categories, []);
+  assert.equal(story.state, '');
+
+  const api = await (await fetch(`${baseUrl}/api/news`)).json();
+  const visible = api.articles.find((item) => item.title === 'बिना श्रेणी और राज्य की खबर');
+  assert.ok(visible);
+  assert.equal(visible.category, '');
+  assert.deepEqual(visible.categories, []);
+  assert.equal(visible.state, '');
+});
+
+test('Compressed Kapil thumbnail is served as WebP and can be attached by its site URL without storage credentials', async () => {
+  const asset = await fetch(`${baseUrl}/images/kapil-panipuri-thumbnail.webp`);
+  assert.equal(asset.status, 200);
+  assert.equal(asset.headers.get('content-type'), 'image/webp');
+  const assetBytes = Buffer.from(await asset.arrayBuffer());
+  assert.ok(assetBytes.length < 200_000);
+
+  const imagePath = '/images/kapil-panipuri-thumbnail.webp';
+  const created = await adminFetch('/admin/add', {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: form({
+      title: 'एक नाम, दो ठेले और कपिल की पानीपुरी — भोये की मज़ेदार कहानी',
+      desc: [
+        'अमेठी ज़िले के भोये गाँव में कपिल और उनके पिताजी पानीपुरी बेचते हैं। दोनों के अपने-अपने ठेले हैं और दोनों ठेलों का नाम भी एक ही है। उनके ठेले अलग-अलग जगहों पर लगते हैं। यही बात एक दिन कपिल के दोस्त ने देखी।',
+        'दोस्त ने कपिल को हँसी-मज़ाक में छेड़ते हुए कहा, “कपिल, तुम और तुम्हारे पिताजी एक ही वेबसाइट के दो लॉगिन हो क्या? ठेले अलग-अलग जगहों पर हैं, लेकिन नाम एक ही! यह तो डबल-लॉगिन वाली बेईमानी है—ऐसा नहीं चलेगा!”',
+        'दोस्त की बात सुनकर कपिल भी हँस पड़े। यह दोस्तों के बीच की हल्की-फुल्की मज़ाकिया चुटकी थी। असलियत यह है कि कपिल और उनके पिताजी अपने-अपने ठेले पर मेहनत करते हैं।',
+        'भोये में कई लोग कपिल की पानीपुरी खाना पसंद करते हैं। इसकी खासियत पानी के चार अलग-अलग स्वाद हैं—सामान्य जलजीरा, बहुत तीखा, तीखा-खट्टा और मीठा। यानी जलजीरा पसंद करने वालों, तीखा खाने वालों और मीठा स्वाद चाहने वालों—सबके लिए एक विकल्प है।',
+        'कपिल और उनके पिताजी की कहानी में मेहनत, स्वाद और दोस्ती की प्यारी-सी हँसी शामिल है। दोनों को उनकी मेहनत और पानीपुरी के लिए ढेरों शुभकामनाएँ। चारों स्वादों में अपना पसंदीदा पानी चुनें।',
+        'अगर आप भोये से गुजरें, तो कपिल की पानीपुरी ज़रूर ट्राय करें!',
+      ].join('\n\n'),
+      category: 'manoranjan', state: 'uttar-pradesh', image: imagePath,
+    }),
+  });
+  assert.equal(created.headers.get('location'), '/admin?ok=1');
+  const story = readOwnNews().find((item) => item.title.startsWith('एक नाम, दो ठेले'));
+  assert.ok(story);
+  assert.equal(story.image, imagePath);
+  assert.equal(story.category, 'manoranjan');
+  assert.deepEqual(story.categories, ['manoranjan']);
+  assert.equal(story.state, 'uttar-pradesh');
+  assert.ok(story.desc.includes('डबल-लॉगिन वाली बेईमानी'));
+  const article = await (await fetch(`${baseUrl}/news/${encodeURIComponent(story.id)}`)).text();
+  assert.ok(article.includes(`<img src="${imagePath}"`));
 });
