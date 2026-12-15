@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Publish · OpenShelf</title>
+<meta name="description" content="Publish site settings in one step">
+<meta property="og:title" content="Publish">
+<meta property="og:description" content="Publish site settings in one step">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="OpenShelf">
+<meta property="og:url" content="https://openshelf.anilkumarshukla16031966.workers.dev/publish.html">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Publish">
+<meta name="twitter:description" content="Publish site settings in one step">
+<link rel="canonical" href="https://openshelf.anilkumarshukla16031966.workers.dev/publish.html">
+<meta name="google-site-verification" content="ZcyYlSxlZuikFX6fmqljxUuwf0tO5enETPYNsMT8mJc">
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<meta name="robots" content="noindex,nofollow"></head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="/">
+      <svg width="26" height="26" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M3 5.5A2.5 2.5 0 0 1 5.5 3H11v18H5.5A2.5 2.5 0 0 1 3 18.5v-13Z" fill="currentColor" opacity=".55"/>
+        <path d="M13 3h5.5A2.5 2.5 0 0 1 21 5.5v13a2.5 2.5 0 0 1-2.5 2.5H13V3Z" fill="currentColor"/>
+      </svg>
+      <span>OpenShelf</span>
+    </a>
+    <nav class="nav">
+      <a href="/">Home</a>
+      <a href="/browse.html">Browse</a>
+    </nav>
+  </div>
+</header>
+<main id="main">
+  <section class="wrap section">
+    <h1>Publish settings</h1>
+    <p class="muted">Yeh page sirf aapke liye hai. 3 step — bas.</p>
+
+    <ol class="steps">
+      <li><strong>Step 1</strong> — niche box me apni settings paste karo (admin ke <em>Backup → ⬇ settings.json</em> se milti hai, ya seedha yahan banao).</li>
+      <li><strong>Step 2</strong> — <em>Download settings.json</em> dabao.</li>
+      <li><strong>Step 3</strong> — us file ko Cloudflare par upload karo. Bas.</li>
+    </ol>
+
+    <h2>Step 1 — paste JSON</h2>
+    <textarea id="jin" rows="14" style="width:100%;font-family:ui-monospace,monospace;font-size:.82rem"></textarea>
+    <div class="actions-row" style="margin-top:.6rem">
+      <button class="btn primary" id="gen">✅ Check &amp; download</button>
+      <button class="btn" id="fix">Add missing ad fields</button>
+      <button class="btn" id="demo">Load example (Adsterra)</button>
+    </div>
+    <p class="admin-msg" id="msg"></p>
+
+    <h2>Kya-kya hona chahiye</h2>
+    <div class="tablewrap"><table class="atable"><thead><tr><th>Field</th><th>Matlab</th></tr></thead><tbody>
+      <tr><td><code>adsEnabled</code></td><td><code>true</code> = ads dikhenge</td></tr>
+      <tr><td><code>adsProvider</code></td><td><code>"adsterra"</code> ya <code>"monetag"</code> ya <code>"adsense"</code></td></tr>
+      <tr><td><code>adCodes.top</code></td><td>Adsterra ka top banner code (poora <code>&lt;script&gt;…&lt;/script&gt;</code>)</td></tr>
+      <tr><td><code>adCodes.middle</code></td><td>Middle banner code</td></tr>
+      <tr><td><code>adCodes.book</code></td><td>Book page banner code</td></tr>
+      <tr><td><code>adCodes.bottom</code></td><td>Bottom banner code</td></tr>
+      <tr><td><code>telegram</code></td><td>Apna Telegram username (bina @)</td></tr>
+      <tr><td><code>telegramNumber</code></td><td>Apna number, jaise <code>+919876543210</code></td></tr>
+      <tr><td><code>contact</code></td><td>Apna Gmail</td></tr>
+    </tbody></table></div>
+  </section>
+<script>
+document.addEventListener('DOMContentLoaded',function(){
+  var $=function(i){return document.getElementById(i);};
+
+  function defaults(){
+    var c=(window.OS&&OS.cfg)||{};
+    return {
+      siteName:c.siteName||'OpenShelf', tagline:c.tagline||'',
+      contact:c.contact||'', telegram:c.telegram||'', telegramNumber:'', whatsapp:'',
+      showWhatsapp:false, adsEnabled:false, adsProvider:'adsterra',
+      adCodes:{top:'',middle:'',book:'',bottom:''},
+      adsenseClient:'', adsenseSlots:{top:'',middle:'',bottom:''}, gc:''
+    };
+  }
+
+  /* prefill from whatever is live right now */
+  fetch('/settings.json',{cache:'no-store'}).then(function(r){return r.json();})
+    .then(function(j){ $('jin').value=JSON.stringify(j,null,1); })
+    .catch(function(){ $('jin').value=JSON.stringify(defaults(),null,1); });
+
+  function parse(){
+    var raw=$('jin').value.trim();
+    if(!raw){ $('msg').textContent='Pehle box me JSON paste karo.'; return null; }
+    try { return JSON.parse(raw); }
+    catch(e){ $('msg').textContent='❌ JSON galat hai: '+e.message; return null; }
+  }
+
+  $('fix').addEventListener('click',function(){
+    var j=parse(); if(!j) return;
+    var d=defaults();
+    j.adsEnabled=j.adsEnabled!==undefined?!!j.adsEnabled:false;
+    j.adsProvider=j.adsProvider||d.adsProvider;
+    j.adCodes=Object.assign({top:'',middle:'',book:'',bottom:''},j.adCodes||{});
+    j.adsenseSlots=Object.assign({top:'',middle:'',bottom:''},j.adsenseSlots||{});
+    ['siteName','contact','telegram','gc'].forEach(function(k){ if(j[k]===undefined) j[k]=d[k]; });
+    if(j.telegramNumber===undefined) j.telegramNumber='';
+    $('jin').value=JSON.stringify(j,null,1);
+    $('msg').textContent='✅ Missing fields add ho gaye.';
+  });
+
+  $('demo').addEventListener('click',function(){
+    var j=defaults();
+    j.adsEnabled=false; j.adsProvider='adsterra';
+    j.adCodes={top:'PASTE YOUR ADSTERRA TOP CODE HERE',middle:'',book:'',bottom:''};
+    j.telegram='your_telegram_username'; j.telegramNumber='+919876543210';
+    j.contact='your@gmail.com';
+    $('jin').value=JSON.stringify(j,null,1);
+    $('msg').textContent='Example load ho gaya — apne asli codes daalo, phir Check & download.';
+  });
+
+  $('gen').addEventListener('click',function(){
+    var j=parse(); if(!j) return;
+    if(typeof j!=='object'||Array.isArray(j)){ $('msg').textContent='❌ JSON ek object hona chahiye.'; return; }
+    var codeCount=['top','middle','book','bottom'].filter(function(k){
+      return j.adCodes&&j.adCodes[k]&&String(j.adCodes[k]).trim();
+    }).length;
+    var txt=JSON.stringify(j,null,1);
+    var blob=new Blob([txt],{type:'application/json'});
+    var a=document.createElement('a');
+    a.href=URL.createObjectURL(blob); a.download='settings.json';
+    document.body.appendChild(a); a.click(); a.remove();
+    $('msg').innerHTML='✅ <strong>settings.json downloaded</strong> — ab Cloudflare par upload karo.<br>'+
+      'Ads: <strong>'+(j.adsEnabled?'ON':'OFF')+'</strong> · network: <strong>'+(j.adsProvider||'-')+'</strong> · '+
+      codeCount+' ad code(s) bhare hue'+(j.adsEnabled&&codeCount===0?' — ⚠️ ads ON hai par koi code nahi, kuch nahi dikhega':'');
+  });
+});
+</script>
+
+<div class="wrap"><div data-ad="bottom"></div></div>
+</main>
+<footer class="site-footer">
+  <div class="wrap">
+    <p><strong>OpenShelf</strong> — free public-domain titles, served from a static site.</p>
+    <p class="muted">
+      <span class="contact-row">Ads &amp; partnerships: <a href="#" data-tg-link>Telegram <span data-tg>—</span></a></span>
+      <span class="contact-row"> · <a href="/advertise.html">Advertising</a></span>
+      <span class="contact-row"> · <a href="#" data-wa-link>WhatsApp</a></span>
+      <span class="contact-row"> · <a href="/privacy.html">Privacy</a></span>
+    </p>
+    <p class="muted"><a href="/admin#login" id="adminbtn" rel="nofollow" title="Site admin">Admin</a></p>
+  </div>
+</footer>
+<script>window.__SITE__={"siteName":"OpenShelf","tagline":"1,259 free public-domain books — searchable, with covers and instant reading links.","contact":"","telegram":"openshelf_admin","telegramUrl":"https://t.me/openshelf_admin","telegramNumber":"","showWhatsapp":false,"whatsapp":"","siteUrl":"https://openshelf.anilkumarshukla16031966.workers.dev","apiBase":"","adsEnabled":false,"adsProvider":"adsterra","adCodes":{"top":"","middle":"","book":"","bottom":""},"adsenseClient":"","adsenseSlots":{"top":"","middle":"","bottom":""},"packages":[{"name":"Starter","price":499,"period":"month","perks":["Home page banner","1,000+ monthly readers","Basic placement"]},{"name":"Growth","price":1499,"period":"month","perks":["Home + Browse banners","Sidebar placement","Priority support","Monthly report"]},{"name":"Premium","price":4999,"period":"month","perks":["All placements","Top of every page","Featured book slot","Dedicated ad page"]}],"currency":"INR","rpm":0,"gc":""};</script>
+<script src="/site.js" defer></script>
+<script>
+/* Ek hi "Admin" button: agar admin pehle se logged-in hai to seedha dashboard,
+   warna login screen. Public visitors ko "Admin" nahi dikhta. */
+(function(){
+  var d = document.getElementById('adminbtn');
+  if (!d) return;
+  try {
+    var s = localStorage.getItem('openshelf.session');
+    var h = localStorage.getItem('openshelf.pwhash');
+    if (s && h) {
+      var o = JSON.parse(s);
+      if (o && o.h === h && (Date.now() - o.t) < 2592000000) {
+        d.setAttribute('href', '/admin');
+        d.title = 'Admin dashboard';
+      }
+    }
+  } catch (e) {}
+})();
+</script>
+</body>
+</html>

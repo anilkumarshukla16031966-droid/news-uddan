@@ -1,1 +1,82 @@
-{"adsenseHead":"<script async src=\"https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-6420078192014556\" crossorigin=\"anonymous\"></script>","adTop":"","adInArticle":"","adSidebar":"","siteName":"News Uddan","pinnedId":"","adTop2":"","adBottom":"","adMiddle":"","houseAd":"","adsTxt":"google.com, pub-6420078192014556, DIRECT, f08c47fec0942fa0","hideExternal":"1","adsenseClient":"ca-pub-6420078192014556","tgUser":"","tgPhone":"","tgChannel":"","ghToken":"","ghRepo":"","ghPath":"data/own-news.json","autoBackup":"1","lastBackup":0,"lastBackupOk":"","lastBackupErr":"","autoNews":"1","lastAutoDay":"2026-12-14"}
+{
+ "siteName": "OpenShelf",
+ "tagline": "1,259 free public-domain books — searchable, with covers and instant reading links.",
+ "contactEmail": "anilkumarshukla16031966@gmail.com",
+ "telegram": "UddanAad",
+ "telegramUrl": "https://t.me/UddanAad",
+ "telegramNumber": "+919628735293",
+ "whatsapp": "",
+ "showWhatsapp": false,
+ "adsEnabled": true,
+ "adsProvider": "adsterra",
+ "adCodes": {
+  "top": "<script data-cfasync=\"false\" src=\"https://bauval.org/14/b13baf26b05a53db86b4799a3e50df21\"></script>",
+  "middle": "<script async fetchpriority=\"high\" data-cfasync=\"false\" src=\"https://bauval.org/21/c85bffe804eff76dc5719c78166ec36f\"></script><div id=\"container-c85bffe804eff76dc5719c78166ec36f\"></div>",
+  "book": "",
+  "bottom": "<script data-cfasync=\"false\" src=\"https://bauval.org/14/b13baf26b05a53db86b4799a3e50df21\"></script>"
+ },
+ "adsenseClient": "",
+ "amazonTag": "",
+ "affDefault": "https://fktr.in/3zO92W8",
+ "affLabel": "Buy on Flipkart",
+ "affLinks": {},
+ "flipkartId": "",
+ "sponsor": "",
+ "disclosure": "Affiliate disclosure: is site par Flipkart / EarnKaro affiliate links hain. Aap inse kuch kharidte ho to humein chhota commission milta hai - aapko koi extra paisa nahi lagta.",
+ "adsenseSlots": {
+  "top": "",
+  "middle": "",
+  "bottom": ""
+ },
+ "adsense": {
+  "client": "",
+  "slots": {
+   "top": "",
+   "middle": "",
+   "bottom": ""
+  }
+ },
+ "analytics": {
+  "provider": "goatcounter",
+  "goatcounterCode": ""
+ },
+ "adPackages": [
+  {
+   "name": "Starter",
+   "price": 499,
+   "period": "month",
+   "perks": [
+    "Home page banner",
+    "1,000+ monthly readers",
+    "Basic placement"
+   ]
+  },
+  {
+   "name": "Growth",
+   "price": 1499,
+   "period": "month",
+   "perks": [
+    "Home + Browse banners",
+    "Sidebar placement",
+    "Priority support",
+    "Monthly report"
+   ]
+  },
+  {
+   "name": "Premium",
+   "price": 4999,
+   "period": "month",
+   "perks": [
+    "All placements",
+    "Top of every page",
+    "Featured book slot",
+    "Dedicated ad page"
+   ]
+  }
+ ],
+ "monetization": {
+  "currency": "INR",
+  "rpm": 0
+ },
+ "contact": "anilkumarshukla16031966@gmail.com"
+}

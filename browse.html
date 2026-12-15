@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Browse · OpenShelf</title>
+<meta name="description" content="Search and filter the OpenShelf catalogue.">
+<meta property="og:title" content="Browse">
+<meta property="og:description" content="Search and filter the OpenShelf catalogue.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="OpenShelf">
+<meta property="og:url" content="https://openshelf.anilkumarshukla16031966.workers.dev/browse.html">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Browse">
+<meta name="twitter:description" content="Search and filter the OpenShelf catalogue.">
+<link rel="canonical" href="https://openshelf.anilkumarshukla16031966.workers.dev/browse.html">
+<meta name="google-site-verification" content="ZcyYlSxlZuikFX6fmqljxUuwf0tO5enETPYNsMT8mJc">
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="/">
+      <svg width="26" height="26" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M3 5.5A2.5 2.5 0 0 1 5.5 3H11v18H5.5A2.5 2.5 0 0 1 3 18.5v-13Z" fill="currentColor" opacity=".55"/>
+        <path d="M13 3h5.5A2.5 2.5 0 0 1 21 5.5v13a2.5 2.5 0 0 1-2.5 2.5H13V3Z" fill="currentColor"/>
+      </svg>
+      <span>OpenShelf</span>
+    </a>
+    <nav class="nav">
+      <a href="/">Home</a>
+      <a href="/browse.html">Browse</a>
+    </nav>
+  </div>
+</header>
+<main id="main">
+  <section class="wrap section">
+    <h1>Browse</h1>
+    <div data-ad="top"></div>
+    <form class="search" role="search" onsubmit="return false">
+      <input type="search" id="q" placeholder="Search title, author or genre…" aria-label="Search books" autocomplete="off">
+      <select id="genre" aria-label="Genre"><option value="">All genres</option></select>
+      <select id="sort" aria-label="Sort by">
+        <option value="popular">Most downloaded</option>
+        <option value="title">Title (A–Z)</option>
+        <option value="author">Author (A–Z)</option>
+        <option value="views">Most viewed here</option>
+      </select>
+      <button type="submit">Search</button>
+    </form>
+    <p class="resultline" id="resultline">Loading…</p>
+    <div class="grid" id="grid"></div>
+    <nav class="pagination" id="pager" aria-label="Pages"></nav>
+  </section>
+<script>
+document.addEventListener('DOMContentLoaded',function(){
+  var DATA=[],PAGE=1,PER=60,OUT=[];
+  var grid=document.getElementById('grid'),pager=document.getElementById('pager'),line=document.getElementById('resultline');
+  var qi=document.getElementById('q'),gi=document.getElementById('genre'),si=document.getElementById('sort');
+
+  function render(){
+    var slice=OUT.slice((PAGE-1)*PER,PAGE*PER);
+    grid.innerHTML=slice.map(OS.cardHTML).join('')||'<p class="empty">Nothing found. Try a different word.</p>';
+    var pages=Math.max(1,Math.ceil(OUT.length/PER)),out=[];
+    for(var p=1;p<=pages;p++){
+      if(p===1||p===pages||Math.abs(p-PAGE)<=2){
+        out.push(p===PAGE?'<span class="pg on">'+p+'</span>':'<a class="pg" href="#" data-p="'+p+'">'+p+'</a>');
+      } else if(out[out.length-1]!=='<span class="dots">…</span>'){out.push('<span class="dots">…</span>');}
+    }
+    pager.innerHTML=pages>1?out.join(''):'';
+    line.innerHTML='<strong>'+OS.fmt(OUT.length)+'</strong> book'+(OUT.length===1?'':'s')+
+      (qi.value.trim()?' matching “'+OS.esc(qi.value.trim())+'”':'')+(gi.value?' in '+OS.esc(gi.value):'');
+  }
+  function apply(){
+    var q=qi.value.trim().toLowerCase(),g=gi.value;
+    OUT=DATA.filter(function(b){
+      if(g&&(b.g||[]).indexOf(g)===-1)return false;
+      if(!q)return true;
+      return b.t.toLowerCase().indexOf(q)>-1||b.a.toLowerCase().indexOf(q)>-1||
+             (b.g||[]).some(function(x){return x.toLowerCase().indexOf(q)>-1;});
+    });
+    var s=si.value;
+    if(s==='title')OUT.sort(function(x,y){return x.t.localeCompare(y.t);});
+    else if(s==='author')OUT.sort(function(x,y){return x.a.localeCompare(y.a);});
+    else if(s==='views')OUT.sort(function(x,y){return (y.v||0)-(x.v||0)||(y.d||0)-(x.d||0);});
+    else OUT.sort(function(x,y){return (y.d||0)-(x.d||0);});
+    PAGE=1;render();
+  }
+  qi.addEventListener('input',apply);gi.addEventListener('change',apply);si.addEventListener('change',apply);
+  pager.addEventListener('click',function(e){
+    var a=e.target.closest('a[data-p]');if(!a)return;e.preventDefault();
+    PAGE=parseInt(a.getAttribute('data-p'),10);render();window.scrollTo({top:0,behavior:'smooth'});
+  });
+  var params=new URLSearchParams(location.search);
+  if(params.get('q'))qi.value=params.get('q');
+  OS.loadData(function(d){
+    if(!d){line.textContent='Catalogue could not load.';return;}
+    DATA=d.b;
+    (d.g||[]).forEach(function(g){var o=document.createElement('option');o.value=g[0];o.textContent=g[0]+' ('+g[1]+')';gi.appendChild(o);});
+    if(params.get('genre'))gi.value=params.get('genre');
+    apply();
+  });
+});
+</script>
+
+<div class="wrap"><div data-ad="bottom"></div></div>
+</main>
+<footer class="site-footer">
+  <div class="wrap">
+    <p><strong>OpenShelf</strong> — free public-domain titles, served from a static site.</p>
+    <p class="muted">
+      <span class="contact-row">Ads &amp; partnerships: <a href="#" data-tg-link>Telegram <span data-tg>—</span></a></span>
+      <span class="contact-row"> · <a href="/advertise.html">Advertising</a></span>
+      <span class="contact-row"> · <a href="#" data-wa-link>WhatsApp</a></span>
+      <span class="contact-row"> · <a href="/privacy.html">Privacy</a></span>
+    </p>
+    <p class="muted"><a href="/admin#login" id="adminbtn" rel="nofollow" title="Site admin">Admin</a></p>
+  </div>
+</footer>
+<script>window.__SITE__={"siteName":"OpenShelf","tagline":"1,259 free public-domain books — searchable, with covers and instant reading links.","contact":"","telegram":"openshelf_admin","telegramUrl":"https://t.me/openshelf_admin","telegramNumber":"","showWhatsapp":false,"whatsapp":"","siteUrl":"https://openshelf.anilkumarshukla16031966.workers.dev","apiBase":"","adsEnabled":false,"adsProvider":"adsterra","adCodes":{"top":"","middle":"","book":"","bottom":""},"adsenseClient":"","adsenseSlots":{"top":"","middle":"","bottom":""},"packages":[{"name":"Starter","price":499,"period":"month","perks":["Home page banner","1,000+ monthly readers","Basic placement"]},{"name":"Growth","price":1499,"period":"month","perks":["Home + Browse banners","Sidebar placement","Priority support","Monthly report"]},{"name":"Premium","price":4999,"period":"month","perks":["All placements","Top of every page","Featured book slot","Dedicated ad page"]}],"currency":"INR","rpm":0,"gc":""};</script>
+<script src="/site.js" defer></script>
+<script>
+/* Ek hi "Admin" button: agar admin pehle se logged-in hai to seedha dashboard,
+   warna login screen. Public visitors ko "Admin" nahi dikhta. */
+(function(){
+  var d = document.getElementById('adminbtn');
+  if (!d) return;
+  try {
+    var s = localStorage.getItem('openshelf.session');
+    var h = localStorage.getItem('openshelf.pwhash');
+    if (s && h) {
+      var o = JSON.parse(s);
+      if (o && o.h === h && (Date.now() - o.t) < 2592000000) {
+        d.setAttribute('href', '/admin');
+        d.title = 'Admin dashboard';
+      }
+    }
+  } catch (e) {}
+})();
+</script>
+</body>
+</html>

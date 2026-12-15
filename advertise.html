@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Advertise · OpenShelf</title>
+<meta name="description" content="Advertise on OpenShelf — packages, rates and contact.">
+<meta property="og:title" content="Advertise">
+<meta property="og:description" content="Advertise on OpenShelf — packages, rates and contact.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="OpenShelf">
+<meta property="og:url" content="https://openshelf.anilkumarshukla16031966.workers.dev/advertise.html">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Advertise">
+<meta name="twitter:description" content="Advertise on OpenShelf — packages, rates and contact.">
+<link rel="canonical" href="https://openshelf.anilkumarshukla16031966.workers.dev/advertise.html">
+<meta name="google-site-verification" content="ZcyYlSxlZuikFX6fmqljxUuwf0tO5enETPYNsMT8mJc">
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="/">
+      <svg width="26" height="26" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M3 5.5A2.5 2.5 0 0 1 5.5 3H11v18H5.5A2.5 2.5 0 0 1 3 18.5v-13Z" fill="currentColor" opacity=".55"/>
+        <path d="M13 3h5.5A2.5 2.5 0 0 1 21 5.5v13a2.5 2.5 0 0 1-2.5 2.5H13V3Z" fill="currentColor"/>
+      </svg>
+      <span>OpenShelf</span>
+    </a>
+    <nav class="nav">
+      <a href="/">Home</a>
+      <a href="/browse.html">Browse</a>
+    </nav>
+  </div>
+</header>
+<main id="main">
+  <section class="wrap section">
+    <h1>Advertise on OpenShelf</h1>
+    <p class="lede">Reach readers of classic literature, education and non-fiction. Our audience is small but engaged — perfect for books, courses, coaching and indie publishers.</p>
+
+    <div class="statgrid" id="sitefacts">
+      <div class="stat"><b id="factBooks">—</b><span>books listed</span></div>
+      <div class="stat"><b id="factViews">—</b><span>page views (30 days)</span></div>
+      <div class="stat"><b id="factVisitors">—</b><span>unique visitors (30 days)</span></div>
+      <div class="stat"><b id="factRate">—</b><span>cost per 1,000 views</span></div>
+    </div>
+
+    <div class="adnote">
+      <strong>Honest note:</strong> traffic numbers are filled in from our analytics dashboard by the admin.
+      If they show “—”, analytics is not configured yet.
+      These numbers are updated manually by the site owner.
+    </div>
+
+    <h2>Packages</h2>
+    <div class="pkggrid" id="pkggrid"><article class="pkg">
+      <h3>Starter</h3>
+      <p class="price">₹499<span> / month</span></p>
+      <ul><li>Home page banner</li><li>1,000+ monthly readers</li><li>Basic placement</li></ul>
+      <button class="btn primary" data-book="Starter">Book this slot</button>
+    </article><article class="pkg">
+      <h3>Growth</h3>
+      <p class="price">₹1499<span> / month</span></p>
+      <ul><li>Home + Browse banners</li><li>Sidebar placement</li><li>Priority support</li><li>Monthly report</li></ul>
+      <button class="btn primary" data-book="Growth">Book this slot</button>
+    </article><article class="pkg">
+      <h3>Premium</h3>
+      <p class="price">₹4999<span> / month</span></p>
+      <ul><li>All placements</li><li>Top of every page</li><li>Featured book slot</li><li>Dedicated ad page</li></ul>
+      <button class="btn primary" data-book="Premium">Book this slot</button>
+    </article></div>
+
+    <h2>How booking works</h2>
+    <ol class="steps">
+      <li>Choose a package and tap <strong>Book this slot</strong>.</li>
+      <li>You are sent to our Telegram with the package prefilled — just hit send.</li>
+      <li>We reply with availability, payment details and the exact ad placement.</li>
+      <li>Your ad goes live within 24 hours of payment.</li>
+    </ol>
+
+    <h2>Get in touch</h2>
+    <div class="contactbox">
+      <p><strong>Telegram username:</strong> <a href="#" data-tg-link>@<span data-tg>—</span></a></p>
+      <p class="contact-opt"><strong>Telegram number:</strong> <a href="tel:" data-tg-tel><span data-tg-number>—</span></a></p>
+      <p class="contact-opt"><strong>WhatsApp:</strong> <a href="#" data-wa-link>chat</a></p>
+      <p><strong>Telegram:</strong> <a href="#" data-tg-link>@<span data-tg>—</span></a> — sabse tez jawab yahin milta hai.</p>
+      <p class="muted small">We reply within one working day. Ads must be relevant and family-friendly; we reject gambling, adult and misleading content.</p>
+    </div>
+  </section>
+<script>
+document.addEventListener('DOMContentLoaded',function(){
+  OS.loadData(function(d){ if(d) document.getElementById('factBooks').textContent=d.b.length.toLocaleString('en-IN'); });
+
+  // pull the latest published stats (written by admin.html → stats.json)
+  fetch('/stats.json',{cache:'no-store'}).then(function(r){return r.json();}).then(function(s){
+    if(!s) return;
+    var set=function(id,val){ if(val!==undefined && val!==null && val!=='') document.getElementById(id).textContent=val; };
+    set('factViews', s.monthViews ? Number(s.monthViews).toLocaleString('en-IN') : undefined);
+    set('factVisitors', s.monthVisitors ? Number(s.monthVisitors).toLocaleString('en-IN') : undefined);
+    set('factRate', s.cpm ? (s.currency==='INR'?'₹':'$')+s.cpm : undefined);
+  }).catch(function(){});
+
+  document.getElementById('pkggrid').addEventListener('click',function(e){
+    var btn=e.target.closest('[data-book]'); if(!btn) return;
+    var pkg=btn.getAttribute('data-book');
+    var msg='Namaste! Mujhe '+pkg+' ad package chahiye '+((OS.cfg&&OS.cfg.siteName)||'')+' par.';
+    var tg=OS.cfg&&OS.cfg.telegram;
+    if(tg){ window.open('https://t.me/'+tg+'?text='+encodeURIComponent(msg),'_blank'); }
+    else { alert('Telegram set nahi hai. Admin → Settings me apna Telegram username daalein.'); }
+  });
+});
+</script>
+
+<div class="wrap"><div data-ad="bottom"></div></div>
+</main>
+<footer class="site-footer">
+  <div class="wrap">
+    <p><strong>OpenShelf</strong> — free public-domain titles, served from a static site.</p>
+    <p class="muted">
+      <span class="contact-row">Ads &amp; partnerships: <a href="#" data-tg-link>Telegram <span data-tg>—</span></a></span>
+      <span class="contact-row"> · <a href="/advertise.html">Advertising</a></span>
+      <span class="contact-row"> · <a href="#" data-wa-link>WhatsApp</a></span>
+      <span class="contact-row"> · <a href="/privacy.html">Privacy</a></span>
+    </p>
+    <p class="muted"><a href="/admin#login" id="adminbtn" rel="nofollow" title="Site admin">Admin</a></p>
+  </div>
+</footer>
+<script>window.__SITE__={"siteName":"OpenShelf","tagline":"1,259 free public-domain books — searchable, with covers and instant reading links.","contact":"","telegram":"openshelf_admin","telegramUrl":"https://t.me/openshelf_admin","telegramNumber":"","showWhatsapp":false,"whatsapp":"","siteUrl":"https://openshelf.anilkumarshukla16031966.workers.dev","apiBase":"","adsEnabled":false,"adsProvider":"adsterra","adCodes":{"top":"","middle":"","book":"","bottom":""},"adsenseClient":"","adsenseSlots":{"top":"","middle":"","bottom":""},"packages":[{"name":"Starter","price":499,"period":"month","perks":["Home page banner","1,000+ monthly readers","Basic placement"]},{"name":"Growth","price":1499,"period":"month","perks":["Home + Browse banners","Sidebar placement","Priority support","Monthly report"]},{"name":"Premium","price":4999,"period":"month","perks":["All placements","Top of every page","Featured book slot","Dedicated ad page"]}],"currency":"INR","rpm":0,"gc":""};</script>
+<script src="/site.js" defer></script>
+<script>
+/* Ek hi "Admin" button: agar admin pehle se logged-in hai to seedha dashboard,
+   warna login screen. Public visitors ko "Admin" nahi dikhta. */
+(function(){
+  var d = document.getElementById('adminbtn');
+  if (!d) return;
+  try {
+    var s = localStorage.getItem('openshelf.session');
+    var h = localStorage.getItem('openshelf.pwhash');
+    if (s && h) {
+      var o = JSON.parse(s);
+      if (o && o.h === h && (Date.now() - o.t) < 2592000000) {
+        d.setAttribute('href', '/admin');
+        d.title = 'Admin dashboard';
+      }
+    }
+  } catch (e) {}
+})();
+</script>
+</body>
+</html>

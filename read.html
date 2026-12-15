@@ -1,0 +1,461 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Read · OpenShelf</title>
+<meta name="description" content="Read this book online on OpenShelf.">
+<meta property="og:title" content="Read">
+<meta property="og:description" content="Read this book online on OpenShelf.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="OpenShelf">
+<meta property="og:url" content="https://openshelf.anilkumarshukla16031966.workers.dev/read.html">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Read">
+<meta name="twitter:description" content="Read this book online on OpenShelf.">
+<link rel="canonical" href="https://openshelf.anilkumarshukla16031966.workers.dev/read.html">
+<meta name="google-site-verification" content="ZcyYlSxlZuikFX6fmqljxUuwf0tO5enETPYNsMT8mJc">
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="/">
+      <svg width="26" height="26" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M3 5.5A2.5 2.5 0 0 1 5.5 3H11v18H5.5A2.5 2.5 0 0 1 3 18.5v-13Z" fill="currentColor" opacity=".55"/>
+        <path d="M13 3h5.5A2.5 2.5 0 0 1 21 5.5v13a2.5 2.5 0 0 1-2.5 2.5H13V3Z" fill="currentColor"/>
+      </svg>
+      <span>OpenShelf</span>
+    </a>
+    <nav class="nav">
+      <a href="/">Home</a>
+      <a href="/browse.html">Browse</a>
+    </nav>
+  </div>
+</header>
+<main id="main">
+  <section class="wrap section reader-shell">
+    <div class="reader-head" id="rhead">
+      <div class="reader-top">
+        <a class="btn small" href="/browse.html" id="rback">← Browse</a>
+        <span class="reader-title" id="rtitle">Loading…</span>
+        <span class="reader-tools">
+          <button class="btn small" id="rfontdown" title="Chhota text">A−</button>
+          <button class="btn small" id="rfontup" title="Bada text">A+</button>
+        </span>
+      </div>
+      <!-- sabse upar wala ad: hamesha top par chipka rehta hai -->
+      <div class="reader-adbar" id="rtopbar"><div data-ad="top" data-ad-optional="1"></div></div>
+    </div>
+
+    <div id="rcover" class="reader-cover"></div>
+    <article class="reader" id="rtext"><p class="empty">Kitab load ho rahi hai…</p></article>
+    <nav class="reader-pages" id="rpages" aria-label="Book pages" hidden>
+      <button class="btn" id="rprev" type="button">← Previous</button>
+      <label class="reader-page-picker" for="rpageselect">Page
+        <select id="rpageselect" aria-label="Select a book page"></select>
+      </label>
+      <strong id="rpagetitle" aria-live="polite"></strong>
+      <button class="btn primary" id="rnext" type="button">Next →</button>
+    </nav>
+
+    <!-- niche wala ad: sirf aakhir tak pahunchne par, ek hi baar -->
+    <div class="adzone small-ad" id="rbotad" style="display:none"></div>
+
+    <div class="reader-foot">
+      <a class="btn" href="/browse.html">← Browse all books</a>
+      <a class="btn primary" href="/book.html" id="rdetails">Book details</a>
+      <button class="btn" id="rshare">Share</button>
+    </div>
+  </section>
+<script>
+document.addEventListener('DOMContentLoaded',function(){
+  var id=new URLSearchParams(location.search).get('id');
+  var $=function(i){return document.getElementById(i);};
+  var R={book:null, chapters:[], page:0, original:false};
+
+  /* ================= AD SETTINGS =================
+     * sabse upar wala ad: hamesha top par chipka rehta hai (page kholte hi).
+     * beech ka ad: ek kitab me SIRF EK BAAR, aur turant nahi — pehle 35%
+       kitab padho aur 20 second lage raho, tab aata hai.
+     * niche ka ad: ek hi baar, jab tum kitab ke aakhir tak pahunch jao.
+     * Wahi kitab dobara kholo to beech/niche ka ad nahi aata (14 din tak).
+     * Doosri kitab kholo to usme phir se ek-ek baar milega.
+     */
+  var MID_AFTER_SCROLL = 0.35;   /* kitne hisse tak padhne par */
+  var MID_DWELL_MS     = 20000;  /* itni der padhne par */
+  var BOT_AT_SCROLL    = 0.92;   /* aakhir tak pahunche to niche ka ad */
+  var RESET_DAYS       = 14;     /* itne din baad hisaab naya */
+
+  function adKey(){ return 'openshelf.rs.'+String(id); }
+  function adGet(){
+    try{
+      var o=JSON.parse(localStorage.getItem(adKey())||'{}');
+      if(o.at && (Date.now()-o.at) > RESET_DAYS*86400000){ o={}; }
+      return {mid:!!o.mid, bot:!!o.bot, at:Number(o.at)||0};
+    }catch(e){ return {mid:false,bot:false,at:0}; }
+  }
+  function adSet(o){ try{ localStorage.setItem(adKey(), JSON.stringify(o)); }catch(e){} }
+  function nearBottom(){
+    if(R.original && R.chapters.length && R.page>=R.chapters.length-1){
+      var ph=document.documentElement.scrollHeight-window.innerHeight;
+      return ph<=0 || (window.scrollY/ph)>=BOT_AT_SCROLL;
+    }
+    var h=document.documentElement.scrollHeight-window.innerHeight;
+    return h<=0 || (window.scrollY/h) >= BOT_AT_SCROLL;
+  }
+  function readEnough(){
+    var chaps=document.querySelectorAll('#rtext .rchap');
+    if(!chaps.length) return false;
+    if(R.original && R.chapters.length>1 && (R.page/(R.chapters.length-1))>=MID_AFTER_SCROLL) return true;
+    var h=document.documentElement.scrollHeight-window.innerHeight;
+    return h>0 && (window.scrollY/h) >= MID_AFTER_SCROLL;
+  }
+
+  /* ---- 1) plain text: kaagaz jaisa saaf text, koi bahar ka link nahi ---- */
+  function cleanText(t){
+    t=String(t||'').replace(/\r\n?/g,'\n');
+    /* Gutenberg ka license shuru me aur aakhir me — hata do */
+    var m=t.match(/\*\*\*\s*START OF (?:THIS|THE) PROJECT GUTENBERG EBOOK[^\n]*\*\*\*/i);
+    if(m){ t=t.slice(t.indexOf(m[0])+m[0].length); }
+    var n=t.match(/\*\*\*\s*END OF (?:THIS|THE) PROJECT GUTENBERG EBOOK[^\n]*\*\*\*/i);
+    if(n){ t=t.slice(0,t.indexOf(n[0])); }
+    var e2=t.search(/\n\s*End of (?:the )?Project Gutenberg[^\n]*/i);
+    if(e2>0){ t=t.slice(0,e2); }
+    /* "Produced by…" wala thanks/credit bhi nikaal do */
+    t=t.replace(/^\s*Produced by[\s\S]{0,400}?\n\s*\n/i,'\n');
+    t=t.replace(/^\s*(?:\n|\r)+/,'');
+    /* [Illustration: ...] jaise PG ke nishaan hata do */
+    t=t.replace(/\[Illustration:?[\s\S]{0,700}?\]/g,' ');
+    return t.trim();
+  }
+  /* hard-wrapped lines ko wapas paragraph bana do; verse (chhoti lines) waisa hi rahe */
+  function unwrap(c){
+    var blocks=c.split(/\n{2,}/), out=[];
+    for(var i=0;i<blocks.length;i++){
+      var bl=blocks[i];
+      var ls=bl.split('\n').filter(function(x){return x.replace(/\s/g,'').length>0;});
+      if(ls.length>1){
+        var joined=ls.join('').replace(/\s/g,'').length;
+        var avg=joined/ls.length;
+        if(avg>=45){
+          out.push(ls.map(function(x){return x.replace(/^\s+/,'').replace(/\s+$/,'');}).join(' '));
+          continue;
+        }
+      }
+      out.push(bl.replace(/^\n+|\n+$/g,''));
+    }
+    return out.join('\n\n');
+  }
+  function chaptersOf(t){
+    var parts=t.split(/\n(?=(?:CHAPTER|Chapter|CHAPTER\.|BOOK|Book|PART|Part)\s+[IVXLC0-9]+[\s\.\n])/);
+    if(parts.length>1){ return parts.map(unwrap); }
+    var out=[],chunk=2500;
+    for(var i=0;i<t.length;i+=chunk){
+      var j=t.indexOf('\n',i+chunk); if(j<0||j>i+chunk+200) j=i+chunk;
+      out.push(unwrap(t.slice(i,j)));
+      i=j-chunk;
+    }
+    return out;
+  }
+
+  /* Gutenberg HTML se asli book layout, illustrations aur chapter formatting lo.
+     PG ka licence/metadata header-footer hatao; sirf internal chapter anchors rakho. */
+  function originalPages(src){
+    if(!/<html|<body/i.test(src)) return null;
+    var doc=new DOMParser().parseFromString(src,'text/html'), body=doc.body;
+    if(!body) return null;
+    var start=body.querySelector('#pg-header');
+    var end=body.querySelector('#pg-footer');
+    var nodes=Array.prototype.slice.call(body.children), a=start?nodes.indexOf(start)+1:0, z=end?nodes.indexOf(end):nodes.length;
+    if(a<0)a=0; if(z<0)z=nodes.length;
+    var clean=[];
+    for(var i=a;i<z;i++){
+      var n=nodes[i].cloneNode(true);
+      n.querySelectorAll('script,iframe,object,embed,form,button,nav').forEach(function(x){x.remove();});
+      n.querySelectorAll('a').forEach(function(x){
+        var href=x.getAttribute('href')||'';
+        if(href.charAt(0)==='#' || (!href && x.id)) return;
+        var f=doc.createDocumentFragment();while(x.firstChild)f.appendChild(x.firstChild);x.parentNode.replaceChild(f,x);
+      });
+      n.querySelectorAll('img').forEach(function(im){
+        var src0=im.getAttribute('src')||'';
+        if(src0 && !/^(https?:|data:|blob:)/i.test(src0)) im.setAttribute('src','https://www.gutenberg.org/cache/epub/'+encodeURIComponent(id)+'/'+src0.replace(/^\.\//,''));
+        im.removeAttribute('srcset'); im.removeAttribute('usemap');
+      });
+      n.querySelectorAll('[id^="pg-"]').forEach(function(x){if(x.id==='pg-start-separator'||x.id==='pg-end-separator')x.remove();});
+      if(n.id==='pg-end-separator'||n.id==='pg-footer') continue;
+      clean.push(n);
+    }
+    /* natural reading pages: split at block boundaries, about 3,000 characters each */
+    var pages=[], buf='', count=0, limit=3000;
+    clean.forEach(function(n){
+      var h=n.outerHTML||'', len=(n.textContent||'').length;
+      if(count>0 && count+len>limit){pages.push(buf);buf='';count=0;}
+      buf+=h;count+=len;
+      if(len>limit){pages.push(buf);buf='';count=0;}
+    });
+    if(buf)pages.push(buf);
+    return pages.length?pages:null;
+  }
+  function pageName(html,index){
+    var d=new DOMParser().parseFromString(String(html||''),'text/html');
+    var h=d.querySelector('h1,h2,h3,h4,h5,strong');
+    var name=(h&&h.textContent||'').replace(/\s+/g,' ').trim();
+    if(!name) name=(d.body.textContent||'').replace(/\s+/g,' ').trim().slice(0,64);
+    if(!name) name='Page '+(index+1);
+    return name.slice(0,90);
+  }
+  function updatePager(){
+    var nav=$('rpages'); if(!nav)return;
+    nav.hidden=!R.original;
+    if(!R.original)return;
+    var sel=$('rpageselect');
+    if(sel.options.length!==R.chapters.length){
+      sel.innerHTML='';
+      R.pageNames=R.chapters.map(pageName);
+      R.pageNames.forEach(function(name,i){
+        var op=document.createElement('option');op.value=String(i);op.textContent='Page '+(i+1)+' — '+name;sel.appendChild(op);
+      });
+    }
+    sel.value=String(R.page);
+    $('rpagetitle').textContent=R.pageNames[R.page]||('Page '+(R.page+1));
+    $('rprev').disabled=R.page<=0;
+    $('rnext').disabled=R.page>=R.chapters.length-1;
+  }
+  function renderChapters(){
+    var html=[];
+    if(R.original){
+      var i=R.page, midIndex=Math.floor(R.chapters.length*0.45);
+      html.push('<section class="rchap original-page" data-ch="'+i+'">'+R.chapters[i]+'</section>');
+      if(adGet().mid && (i===R.midPage || (R.midPage==null && i===midIndex))) html.push('<div class="adzone small-ad reader-midad" data-reader-ad="mid"><div data-ad="middle"></div></div>');
+      $('rtext').innerHTML=html.join(''); updatePager();
+    }else{
+      R.chapters.forEach(function(c,i){ html.push('<section class="rchap" data-ch="'+i+'">'+OS.esc(c)+'</section>'); });
+      $('rtext').innerHTML=html.join('');
+    }
+    var st=adGet();
+    if(!st.mid && !R._adWatchStarted){ R._adWatchStarted=true; watchReader(); }
+    if(!st.bot && !R._bottomWatchStarted){ R._bottomWatchStarted=true; watchBottom(); }
+  }
+  $('rpageselect').addEventListener('change',function(){var n=parseInt(this.value,10);if(!isNaN(n)&&n>=0&&n<R.chapters.length){R.page=n;renderChapters();window.scrollTo({top:0,behavior:'smooth'});document.dispatchEvent(new Event('scroll'));}});
+  $('rprev').addEventListener('click',function(){if(R.page>0){R.page--;renderChapters();window.scrollTo({top:0,behavior:'smooth'});document.dispatchEvent(new Event('scroll'));}});
+  $('rnext').addEventListener('click',function(){if(R.page<R.chapters.length-1){R.page++;renderChapters();window.scrollTo({top:0,behavior:'smooth'});document.dispatchEvent(new Event('scroll'));}});
+  $('rtext').addEventListener('click',function(ev){
+    var a=ev.target.closest('a[href^="#"]'); if(!a)return;
+    var key=(a.getAttribute('href')||'').slice(1); if(!key)return;
+    ev.preventDefault();
+    var targetPage=-1;
+    for(var i=0;i<R.chapters.length;i++){
+      if(R.chapters[i].indexOf('id="'+key+'"')>=0 || R.chapters[i].indexOf("id='"+key+"'")>=0){targetPage=i;break;}
+    }
+    if(targetPage>=0){R.page=targetPage;renderChapters();setTimeout(function(){var el=document.getElementById(key);if(el)el.scrollIntoView({behavior:'smooth',block:'start'});},80);}
+  });
+
+  /* ---- 3) beech ka ad: 35% padhne ke baad + 20 second lage rehne par ---- */
+  function watchReader(){
+    var timer=null, started=0, finished=false;
+    function active(){ return document.visibilityState==='visible' && document.hasFocus(); }
+    function start(){
+      if(finished||timer||!active()||!readEnough()) return;
+      started=Date.now();
+      timer=setTimeout(function(){
+        timer=null;
+        if(finished||!active()||!readEnough()) return;
+        if(Date.now()-started < MID_DWELL_MS) return;
+        finished=true;
+        insertMidAd();
+      }, MID_DWELL_MS);
+    }
+    function stop(){ if(timer){ clearTimeout(timer); timer=null; } started=0; }
+    R._midStop = stop;
+    document.addEventListener('scroll',function(){
+      if(finished) return;
+      if(!active()){ stop(); return; }
+      start();
+    },{passive:true});
+    document.addEventListener('visibilitychange',function(){ if(active()) start(); else stop(); });
+    window.addEventListener('blur',stop);
+    window.addEventListener('focus',start);
+  }
+  function insertMidAd(){
+    var st=adGet();
+    if(st.mid) return;
+    if(document.querySelector('[data-reader-ad]')) return;
+    var chaps=document.querySelectorAll('#rtext .rchap');
+    if(!chaps.length) return;
+    var at=Math.floor(chaps.length*0.45);
+    if(at<1) at=1;
+    if(at>=chaps.length) at=chaps.length-1;
+    var host=chaps[at];
+    if(!host) return;
+    R.midPage=R.original?R.page:at;
+    var d=document.createElement('div');
+    d.className='adzone small-ad reader-midad';
+    d.setAttribute('data-reader-ad','mid');
+    d.innerHTML='<div data-ad="middle"></div>';
+    host.parentNode.insertBefore(d,host);
+    try{ if(window.OS&&OS.mountAds) OS.mountAds(); }catch(e){}
+    st.mid=true; st.at=Date.now(); adSet(st);
+  }
+
+  /* ---- 4) niche ka ad: aakhir tak pahunche to, ek hi baar ---- */
+  function watchBottom(){
+    var done=false;
+    function go(){
+      if(done) return;
+      if(!nearBottom()) return;
+      done=true;
+      var st=adGet();
+      if(st.bot) return;
+      var box=$('rbotad');
+      if(box){
+        box.innerHTML='<div data-ad="bottom"></div>';
+        box.style.display='';
+      }
+      try{ if(window.OS&&OS.mountAds) OS.mountAds(); }catch(e){}
+      st.bot=true; st.at=Date.now(); adSet(st);
+    }
+    document.addEventListener('scroll',go,{passive:true});
+    window.addEventListener('load',go);
+    go();   /* agar kitab itni chhoti hai ki poora screen me aa gaya */
+  }
+
+  /* ---- 6) font chhota/bada (localStorage me yaad) ---- */
+  function curFont(){ try{ return Number(localStorage.getItem('openshelf.reader.size'))||18; }catch(e){ return 18; } }
+  function setFont(px){
+    document.documentElement.style.setProperty('--reader-size',px+'px');
+    try{ localStorage.setItem('openshelf.reader.size',px); }catch(e){}
+  }
+  var saved=curFont(); setFont(saved>=14&&saved<=30?saved:18);
+  $('rfontup').addEventListener('click',function(){ setFont(Math.min(30,curFont()+2)); });
+  $('rfontdown').addEventListener('click',function(){ setFont(Math.max(14,curFont()-2)); });
+
+  /* ---- 7) share ---- */
+  $('rshare').addEventListener('click',function(){
+    var link=((OS.cfg&&OS.cfg.siteUrl)||location.origin)+'/read.html?id='+encodeURIComponent(id);
+    var txt=(R.book?R.book.t:'Book')+' — free read on OpenShelf';
+    if(navigator.share){ navigator.share({title:txt,url:link}).catch(function(){}); }
+    else if(navigator.clipboard){ navigator.clipboard.writeText(link).then(function(){ $('rshare').textContent='Link copied ✅'; setTimeout(function(){$('rshare').textContent='Share';},1800); },function(){ window.prompt('Link:',link); }); }
+    else { window.prompt('Link:',link); }
+  });
+
+  /* ---- 8) book load ---- */
+  OS.loadData(function(d){
+    if(!d){ $('rtext').innerHTML='<p class="empty">Catalogue load nahi hua. Page reload karo.</p>'; return; }
+    var b=null;
+    for(var k=0;k<d.b.length;k++){ if(String(d.b[k].i)===String(id)){ b=d.b[k]; break; } }
+    if(!b){ $('rtitle').textContent='Book not found'; $('rtext').innerHTML='<p class="empty">Ye book shelf par nahi hai.</p>'; return; }
+    R.book=b;
+    $('rtitle').textContent=b.t;
+    if(OS.coverHTML) $('rcover').innerHTML=OS.coverHTML(b,true);
+    $('rdetails').href='/book.html?id='+encodeURIComponent(id);
+    document.title=b.t+' · Read · '+((OS.cfg&&OS.cfg.siteName)||'OpenShelf');
+    if(OS.cfg&&OS.cfg.gc) OS.track('/read/'+id);
+
+    /* text source: Gutenberg ka plain text.
+       Browser se seedha gutenberg.org CORS ki wajah se block hota hai, isliye
+       pehle CORS proxy, phir GITenberg mirror, aakhir me seedha Gutenberg. */
+    function slugify(t){
+      t=String(t||'').replace(/\$[a-z]/g,' ');
+      t=t.replace(/&/g,' and ').replace(/[^A-Za-z0-9]+/g,'-').replace(/^-+|-+$/g,'');
+      return t;
+    }
+    function mirrorUrls(b){
+      var t=b.t||'';
+      var parts=[t, t.split(';')[0], t.split(':')[0], t.split('(')[0], t.split(',')[0]];
+      parts.push((t.split(';')[0].split(':')[0].split('(')[0]).split(',')[0]);
+      var out=[], seen={};
+      for(var q=0;q<parts.length;q++){
+        var sl=slugify(parts[q]);
+        if(!sl||seen[sl]) continue; seen[sl]=1;
+        out.push('https://cdn.jsdelivr.net/gh/GITenberg/'+sl+'_'+id+'@master/'+id+'.txt');
+      }
+      return out;
+    }
+    var g1='https://www.gutenberg.org/cache/epub/'+id+'/pg'+id+'.txt';
+    var g2='https://www.gutenberg.org/files/'+id+'/'+id+'-0.txt';
+    var htmlUrl='https://www.gutenberg.org/cache/epub/'+id+'/pg'+id+'-images.html';
+    var htmlUrl2='https://www.gutenberg.org/cache/epub/'+id+'/pg'+id+'.html';
+    var htmlUrl3='https://www.gutenberg.org/files/'+id+'/'+id+'-h/'+id+'-h.htm';
+    var urls=[
+      'https://proxy.corsfix.com/?'+htmlUrl,
+      'https://proxy.corsfix.com/?'+htmlUrl2,
+      'https://proxy.corsfix.com/?'+htmlUrl3,
+      'https://proxy.corsfix.com/?'+g1,
+      'https://proxy.corsfix.com/?'+g2,
+      'https://r.jina.ai/'+g1,
+    ].concat(mirrorUrls(b)).concat([g1, g2]);
+    var i=0;
+    function next(){
+      if(i>=urls.length){
+        $('rtext').innerHTML='<p class="empty">Is book ka text is waqt load nahi ho paya. Thodi der baad page reload karo, ya <a href="/book.html?id='+encodeURIComponent(id)+'">book page</a> par wapas jao.</p>';
+        return;
+      }
+      var u=urls[i++];
+      $('rtext').innerHTML='<p class="empty">Kitab load ho rahi hai… ('+i+'/'+urls.length+')</p>';
+      fetch(u,{cache:'force-cache'}).then(function(r){ if(!r.ok) throw new Error('HTTP '+r.status); return r.text(); })
+        .then(function(t){
+          t=String(t||'');
+          var original=originalPages(t);
+          if(original){ R.chapters=original; R.original=true; R.page=0; $('rcover').style.display=original.join('').indexOf('<img')>=0?'none':''; renderChapters(); try{history.replaceState(null,'','/read?id='+encodeURIComponent(id));}catch(e){} return; }
+          var mk=t.indexOf('Markdown Content:');
+          if(mk>=0) t=t.slice(mk+'Markdown Content:'.length);
+          R.raw=t;
+          var c=cleanText(t);
+          if(!c||c.length<500||!/[A-Za-z]{3}/.test(c)) throw new Error('empty');
+          var rawPages=chaptersOf(c), paged=[];
+          rawPages.forEach(function(part){
+            for(var p=0;p<part.length;p+=3000) paged.push('<div class="plain-original">'+OS.esc(part.slice(p,p+3000))+'</div>');
+          });
+          R.chapters=paged.length?paged:rawPages; R.original=true; R.page=0;
+          $('rcover').style.display='';
+          renderChapters();
+          try{ history.replaceState(null,'','/read?id='+encodeURIComponent(id)); }catch(e){}
+        })
+        .catch(next);
+    }
+    next();
+  });
+});
+</script>
+
+
+</main>
+<footer class="site-footer">
+  <div class="wrap">
+    <p><strong>OpenShelf</strong> — free public-domain titles, served from a static site.</p>
+    <p class="muted">
+      <span class="contact-row">Ads &amp; partnerships: <a href="#" data-tg-link>Telegram <span data-tg>—</span></a></span>
+      <span class="contact-row"> · <a href="/advertise.html">Advertising</a></span>
+      <span class="contact-row"> · <a href="#" data-wa-link>WhatsApp</a></span>
+      <span class="contact-row"> · <a href="/privacy.html">Privacy</a></span>
+    </p>
+    <p class="muted"><a href="/admin#login" id="adminbtn" rel="nofollow" title="Site admin">Admin</a></p>
+  </div>
+</footer>
+<script>window.__SITE__={"siteName":"OpenShelf","tagline":"1,259 free public-domain books — searchable, with covers and instant reading links.","contact":"","telegram":"openshelf_admin","telegramUrl":"https://t.me/openshelf_admin","telegramNumber":"","showWhatsapp":false,"whatsapp":"","siteUrl":"https://openshelf.anilkumarshukla16031966.workers.dev","apiBase":"","adsEnabled":false,"adsProvider":"adsterra","adCodes":{"top":"","middle":"","book":"","bottom":""},"adsenseClient":"","adsenseSlots":{"top":"","middle":"","bottom":""},"packages":[{"name":"Starter","price":499,"period":"month","perks":["Home page banner","1,000+ monthly readers","Basic placement"]},{"name":"Growth","price":1499,"period":"month","perks":["Home + Browse banners","Sidebar placement","Priority support","Monthly report"]},{"name":"Premium","price":4999,"period":"month","perks":["All placements","Top of every page","Featured book slot","Dedicated ad page"]}],"currency":"INR","rpm":0,"gc":""};</script>
+<script src="/site.js" defer></script>
+<script>
+/* Ek hi "Admin" button: agar admin pehle se logged-in hai to seedha dashboard,
+   warna login screen. Public visitors ko "Admin" nahi dikhta. */
+(function(){
+  var d = document.getElementById('adminbtn');
+  if (!d) return;
+  try {
+    var s = localStorage.getItem('openshelf.session');
+    var h = localStorage.getItem('openshelf.pwhash');
+    if (s && h) {
+      var o = JSON.parse(s);
+      if (o && o.h === h && (Date.now() - o.t) < 2592000000) {
+        d.setAttribute('href', '/admin');
+        d.title = 'Admin dashboard';
+      }
+    }
+  } catch (e) {}
+})();
+</script>
+</body>
+</html>

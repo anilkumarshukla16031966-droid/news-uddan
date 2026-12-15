@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Book · OpenShelf</title>
+<meta name="description" content="Book details">
+<meta property="og:title" content="Book">
+<meta property="og:description" content="Book details">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="OpenShelf">
+<meta property="og:url" content="https://openshelf.anilkumarshukla16031966.workers.dev/book.html">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Book">
+<meta name="twitter:description" content="Book details">
+<link rel="canonical" href="https://openshelf.anilkumarshukla16031966.workers.dev/book.html">
+<meta name="google-site-verification" content="ZcyYlSxlZuikFX6fmqljxUuwf0tO5enETPYNsMT8mJc">
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="/">
+      <svg width="26" height="26" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M3 5.5A2.5 2.5 0 0 1 5.5 3H11v18H5.5A2.5 2.5 0 0 1 3 18.5v-13Z" fill="currentColor" opacity=".55"/>
+        <path d="M13 3h5.5A2.5 2.5 0 0 1 21 5.5v13a2.5 2.5 0 0 1-2.5 2.5H13V3Z" fill="currentColor"/>
+      </svg>
+      <span>OpenShelf</span>
+    </a>
+    <nav class="nav">
+      <a href="/">Home</a>
+      <a href="/browse.html">Browse</a>
+    </nav>
+  </div>
+</header>
+<main id="main">
+  <section class="wrap section book">
+    <p class="crumbs"><a href="/">Home</a> / <a href="/browse.html">Browse</a> / <span id="crumb">…</span></p>
+    <div class="book-grid">
+      <div id="coverbox"></div>
+      <div>
+        <h1 id="btitle">Loading…</h1>
+        <p class="author lg" id="bauthor"></p>
+        <ul class="meta" id="bmeta"></ul>
+        <p class="summary" id="bsummary"></p>
+        <div class="actions" id="bactions"></div>
+        <div class="actions share-row" id="bshare"></div>
+      </div>
+    </div>
+    <div class="adzone"><div data-ad="top" data-ad-optional="1"></div></div>
+    <div class="adzone"><div data-ad="middle"></div></div>
+    <div id="relatedwrap"></div>
+    <div class="adzone"><div data-ad="book" data-ad-optional="1"></div></div>
+  </section>
+<script>
+document.addEventListener('DOMContentLoaded',function(){
+  var id=new URLSearchParams(location.search).get('id');
+  function fail(msg){
+    document.getElementById('btitle').textContent='Book not found';
+    document.getElementById('bsummary').textContent=msg||'That book is not on the shelf. Browse the catalogue instead.';
+    document.getElementById('bactions').innerHTML='<a class="btn primary" href="/browse.html">Browse all books</a>';
+    var cb=document.getElementById('coverbox');if(cb)cb.remove();
+  }
+  OS.loadData(function(d){
+    if(!d){fail('Catalogue could not load. Please reload the page.');return;}
+    var b=null;
+    for(var k=0;k<d.b.length;k++){if(String(d.b[k].i)===String(id)){b=d.b[k];break;}}
+    if(!b){fail();return;}
+
+    document.title=b.t+' · '+((OS.cfg&&OS.cfg.siteName)||'OpenShelf');
+
+    /* per-book canonical + og:url so Google treats every book as its own page */
+    var base=(OS.cfg&&OS.cfg.siteUrl)||(location.protocol+'//'+location.host);
+    var canon=base+'/book.html?id='+encodeURIComponent(id);
+    var cl=document.querySelector('link[rel=canonical]'); if(cl)cl.setAttribute('href',canon);
+    var ou=document.querySelector('meta[property="og:url"]'); if(ou)ou.setAttribute('content',canon);
+    var ot=document.querySelector('meta[property="og:title"]'); if(ot)ot.setAttribute('content',b.t);
+    var od=document.querySelector('meta[property="og:description"]'); if(od)od.setAttribute('content',(b.s||(b.t+' by '+b.a)).slice(0,160));
+    if(OS.cfg&&OS.cfg.gc){
+      // a second beacon so per-book popularity is countable
+      OS.track('/book/'+id);
+    }
+
+    var md=document.querySelector('meta[name="description"]');
+    if(md)md.setAttribute('content',(b.s||(b.t+' by '+b.a)).slice(0,160));
+    document.getElementById('coverbox').innerHTML=OS.coverHTML(b,true);
+    document.getElementById('crumb').textContent=b.t.length>60?b.t.slice(0,60)+'…':b.t;
+    document.getElementById('btitle').textContent=b.t;
+    document.getElementById('bauthor').textContent=b.a;
+
+    var m=[];
+    if(b.y)m.push('<li><span>First published</span> '+b.y+'</li>');
+    m.push('<li><span>Author</span> '+OS.esc(b.a)+'</li>');
+    if(b.g&&b.g.length)m.push('<li><span>Genres</span> '+OS.esc(b.g.join(', '))+'</li>');
+    if(b.d)m.push('<li><span>Downloads</span> '+OS.fmt(b.d)+'</li>');
+    if(b.v)m.push('<li><span>Views on this site</span> '+OS.fmt(b.v)+'</li>');
+    m.push('<li><span>Source</span> Project Gutenberg (public domain)</li>');
+    document.getElementById('bmeta').innerHTML=m.join('');
+    document.getElementById('bsummary').textContent=b.s||'No description available for this title.';
+
+    var a=[];
+    /* Read online -> apne hi site ke reader par (koi bahar ka link nahi) */
+    a.push('<a class="btn primary" href="/read.html?id='+encodeURIComponent(id)+'">📖 Read online</a>');
+    if(b.e)a.push('<a class="btn" href="'+OS.esc(b.e)+'" target="_blank" rel="noopener">⬇ Download EPUB</a>');
+    document.getElementById('bactions').innerHTML=a.join('');
+
+    /* share row: WhatsApp + copy link, right under the reading buttons */
+    var shareWrap=document.getElementById('bshare');
+    if(shareWrap){
+      var link=(OS.cfg&&OS.cfg.siteUrl?OS.cfg.siteUrl:location.origin)+'/book.html?id='+encodeURIComponent(id);
+      var txt=b.t+' — '+b.a+' (free on OpenShelf)';
+      var wa='https://wa.me/?text='+encodeURIComponent(txt+' '+link);
+      shareWrap.innerHTML=
+        '<a class="btn" href="'+wa+'" target="_blank" rel="noopener">Share on WhatsApp</a>'+
+        '<button class="btn" type="button" id="bcopy">Copy link</button>'+
+        '<button class="btn" type="button" id="bnative">Share</button>';
+      var cp=document.getElementById('bcopy');
+      if(cp)cp.addEventListener('click',function(){
+        var done=function(){cp.textContent='Link copied ✅';setTimeout(function(){cp.textContent='Copy link';},1800);};
+        var fb=function(){
+          try{
+            var ta=document.createElement('textarea');
+            ta.value=link;ta.setAttribute('readonly','');
+            ta.style.position='fixed';ta.style.top='-1000px';
+            document.body.appendChild(ta);ta.select();
+            var ok=document.execCommand&&document.execCommand('copy');
+            document.body.removeChild(ta);
+            if(ok){done();return;}
+          }catch(e){}
+          try{window.prompt('Copy this link:',link);}catch(e){}
+        };
+        try{
+          if(navigator.clipboard&&navigator.clipboard.writeText){
+            navigator.clipboard.writeText(link).then(done,fb);
+          }else{fb();}
+        }catch(e){fb();}
+      });
+      var nt=document.getElementById('bnative');
+      if(nt){
+        if(navigator.share){nt.addEventListener('click',function(){navigator.share({title:b.t,text:txt,url:link}).catch(function(){});});}
+        else{nt.style.display='none';}
+      }
+    }
+
+    function addAmazon(){
+      if(!OS.amzOn())return;
+      var bw=document.getElementById('bactions');
+      if(!bw||bw.querySelector('.affnote'))return;   /* already added */
+      bw.insertAdjacentHTML('beforeend',OS.amzButton(b));
+      var disc = (OS.cfg && OS.cfg.disclosure && String(OS.cfg.disclosure).trim()) || 'As an Amazon Associate we earn from qualifying purchases.';
+      bw.insertAdjacentHTML('beforeend','<p class="affnote muted small">'+OS.esc(disc)+' Free public-domain editions above stay free, always.</p>');
+    }
+    addAmazon();
+    document.addEventListener('os:cfg',addAmazon);
+
+    var g0=(b.g&&b.g[0])||null;
+    if(g0){
+      var rel=d.b.filter(function(x){return String(x.i)!==String(id)&&(x.g||[]).indexOf(g0)>-1;}).slice(0,6);
+      if(rel.length){
+        document.getElementById('relatedwrap').innerHTML='<div class="section-head" style="margin-top:2.6rem"><h2>Related books</h2></div><div class="grid">'+rel.map(OS.cardHTML).join('')+'</div>';
+      }
+    }
+  });
+});
+</script>
+
+<div class="wrap"><div data-ad="bottom"></div></div>
+</main>
+<footer class="site-footer">
+  <div class="wrap">
+    <p><strong>OpenShelf</strong> — free public-domain titles, served from a static site.</p>
+    <p class="muted">
+      <span class="contact-row">Ads &amp; partnerships: <a href="#" data-tg-link>Telegram <span data-tg>—</span></a></span>
+      <span class="contact-row"> · <a href="/advertise.html">Advertising</a></span>
+      <span class="contact-row"> · <a href="#" data-wa-link>WhatsApp</a></span>
+      <span class="contact-row"> · <a href="/privacy.html">Privacy</a></span>
+    </p>
+    <p class="muted"><a href="/admin#login" id="adminbtn" rel="nofollow" title="Site admin">Admin</a></p>
+  </div>
+</footer>
+<script>window.__SITE__={"siteName":"OpenShelf","tagline":"1,259 free public-domain books — searchable, with covers and instant reading links.","contact":"","telegram":"openshelf_admin","telegramUrl":"https://t.me/openshelf_admin","telegramNumber":"","showWhatsapp":false,"whatsapp":"","siteUrl":"https://openshelf.anilkumarshukla16031966.workers.dev","apiBase":"","adsEnabled":false,"adsProvider":"adsterra","adCodes":{"top":"","middle":"","book":"","bottom":""},"adsenseClient":"","adsenseSlots":{"top":"","middle":"","bottom":""},"packages":[{"name":"Starter","price":499,"period":"month","perks":["Home page banner","1,000+ monthly readers","Basic placement"]},{"name":"Growth","price":1499,"period":"month","perks":["Home + Browse banners","Sidebar placement","Priority support","Monthly report"]},{"name":"Premium","price":4999,"period":"month","perks":["All placements","Top of every page","Featured book slot","Dedicated ad page"]}],"currency":"INR","rpm":0,"gc":""};</script>
+<script src="/site.js" defer></script>
+<script>
+/* Ek hi "Admin" button: agar admin pehle se logged-in hai to seedha dashboard,
+   warna login screen. Public visitors ko "Admin" nahi dikhta. */
+(function(){
+  var d = document.getElementById('adminbtn');
+  if (!d) return;
+  try {
+    var s = localStorage.getItem('openshelf.session');
+    var h = localStorage.getItem('openshelf.pwhash');
+    if (s && h) {
+      var o = JSON.parse(s);
+      if (o && o.h === h && (Date.now() - o.t) < 2592000000) {
+        d.setAttribute('href', '/admin');
+        d.title = 'Admin dashboard';
+      }
+    }
+  } catch (e) {}
+})();
+</script>
+</body>
+</html>

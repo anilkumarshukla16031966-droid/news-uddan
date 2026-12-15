@@ -1,0 +1,1056 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Admin · OpenShelf</title>
+<meta name="description" content="Library dashboard">
+<meta property="og:title" content="Admin">
+<meta property="og:description" content="Library dashboard">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="OpenShelf">
+<meta property="og:url" content="https://openshelf.anilkumarshukla16031966.workers.dev/admin.html">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Admin">
+<meta name="twitter:description" content="Library dashboard">
+<link rel="canonical" href="https://openshelf.anilkumarshukla16031966.workers.dev/admin.html">
+<meta name="google-site-verification" content="ZcyYlSxlZuikFX6fmqljxUuwf0tO5enETPYNsMT8mJc">
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<meta name="robots" content="noindex,nofollow"></head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="/">
+      <svg width="26" height="26" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M3 5.5A2.5 2.5 0 0 1 5.5 3H11v18H5.5A2.5 2.5 0 0 1 3 18.5v-13Z" fill="currentColor" opacity=".55"/>
+        <path d="M13 3h5.5A2.5 2.5 0 0 1 21 5.5v13a2.5 2.5 0 0 1-2.5 2.5H13V3Z" fill="currentColor"/>
+      </svg>
+      <span>OpenShelf</span>
+    </a>
+    <nav class="nav">
+      <a href="/">Home</a>
+      <a href="/browse.html">Browse</a>
+    </nav>
+  </div>
+</header>
+<main id="main">
+<div class="admin">
+  <section class="wrap section" id="loginview">
+    <div class="login-card">
+      <h1>Admin</h1>
+      <p class="muted" id="loginsub">Enter your password to manage the library.</p>
+      <form id="loginform" class="admin-form">
+        <label>Password<input type="password" id="pw" autocomplete="current-password" required></label>
+        <label id="pw2wrap" style="display:none">Confirm password<input type="password" id="pw2" autocomplete="new-password"></label>
+        <button class="btn primary" type="submit" id="loginsubmit">Unlock</button>
+        <p class="admin-msg" id="loginmsg"></p>
+        <p class="muted small"><a href="#" id="forgot">Forgot password?</a></p>
+      </form>
+    </div>
+  </section>
+
+  <section class="wrap section" id="dashview" style="display:none">
+    <div class="adminbar">
+      <h1>Dashboard</h1>
+      <div class="adminbar-actions">
+        <button class="btn" id="exportbtn">⬇ Download books.json</button>
+        <button class="btn" id="logoutbtn">Lock</button>
+      </div>
+    </div>
+    <p class="admin-msg" id="dashmsg"></p>
+
+    <div class="tabs" id="tabs">
+      <button class="tab on" data-tab="books">Books</button>
+      <button class="tab" data-tab="stats">Stats</button>
+      <button class="tab" data-tab="money">Monetization</button>
+      <button class="tab" data-tab="settings">Settings</button>
+      <button class="tab" data-tab="backup">Backup</button>
+    </div>
+
+    <!-- ============ BOOKS ============ -->
+    <div class="tabpane" id="tab-books">
+      <div class="statgrid">
+        <div class="stat"><b id="statTotal">0</b><span>books</span></div>
+        <div class="stat"><b id="statMine">0</b><span>added by you</span></div>
+        <div class="stat"><b id="statCovers">0</b><span>with cover</span></div>
+        <div class="stat"><b id="statDesc">0</b><span>with description</span></div>
+      </div>
+
+      <h2 id="formtitle">Add a book</h2>
+      <form id="bookform" class="admin-form grid2">
+        <label>Title *<input name="t" required placeholder="Pride and Prejudice"></label>
+        <label>Author *<input name="a" required placeholder="Jane Austen"></label>
+        <label>Year<input name="y" type="number" min="1000" max="2100" placeholder="1813"></label>
+        <label>Downloads<input name="d" type="number" min="0" placeholder="0"></label>
+        <label class="wide">Genres (comma separated)<input name="g" placeholder="Fiction, Romance"></label>
+        <label class="wide">Summary<input name="s" placeholder="Short description…"></label>
+        <label class="wide">Cover image URL<input name="c" placeholder="https://…jpg"></label>
+        <label>Read online URL<input name="r" placeholder="https://…"></label>
+        <label>Download / EPUB URL<input name="e" placeholder="https://…epub"></label>
+        <div class="wide actions-row">
+          <button class="btn primary" type="submit" id="savebtn">Add book</button>
+          <button class="btn" type="button" id="cancelbtn" style="display:none">Cancel edit</button>
+          <button class="btn danger" type="button" id="deleterows" style="display:none">Delete selected</button>
+        </div>
+      </form>
+
+      <h2>Books <span class="muted small" id="listcount"></span></h2>
+      <div class="admin-tools">
+        <input type="search" id="filter" placeholder="Filter by title or author…">
+        <label class="chk"><input type="checkbox" id="onlymine"> only mine</label>
+        <button class="btn small" id="reloadbtn">Reload from site</button>
+      </div>
+      <div class="tablewrap">
+        <table class="atable">
+          <thead><tr><th></th><th>Cover</th><th>Title</th><th>Author</th><th>Year</th><th>Genres</th><th></th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+      <p class="muted small" id="listfoot"></p>
+    </div>
+
+    <!-- ============ STATS ============ -->
+    <div class="tabpane" id="tab-stats" style="display:none">
+      <h2>Live traffic</h2>
+      <p class="muted small">Numbers come from GoatCounter (server-side counts, so refreshing this dashboard never changes them).</p>
+      <div class="statgrid">
+        <div class="stat"><b id="liveToday">—</b><span>views today</span></div>
+        <div class="stat"><b id="liveVisitors">—</b><span>visitors today</span></div>
+        <div class="stat"><b id="live7">—</b><span>views · 7 days</span></div>
+        <div class="stat"><b id="live30">—</b><span>views · 30 days</span></div>
+      </div>
+      <p class="admin-msg" id="livemsg">Add your GoatCounter code in Settings to switch this on.</p>
+      <p><a class="btn" href="#" id="opengc" target="_blank" rel="noopener">Open GoatCounter dashboard ↗</a></p>
+
+      <h2>Where readers came from</h2>
+      <div class="tablewrap"><table class="atable"><thead><tr><th>Path</th><th>Views</th><th>Share</th></tr></thead><tbody id="pathtable"></tbody></table></div>
+
+      <h2>Most viewed books</h2>
+      <p class="muted small">Books can also be ranked by the “views” field — set it manually here, or paste the numbers from GoatCounter's /book/ pages report.</p>
+      <div class="tablewrap"><table class="atable"><thead><tr><th>#</th><th>Book</th><th>Author</th><th>Views</th><th></th></tr></thead><tbody id="topbooks"></tbody></table></div>
+      <div class="actions-row"><button class="btn" id="syncviews">Paste views from GoatCounter…</button></div>
+    </div>
+
+    <!-- ============ MONEY ============ -->
+    <div class="tabpane" id="tab-money" style="display:none">
+      <h2>🔗 Per-book affiliate links</h2>
+      <p class="muted small">EarnKaro me link har product ka alag hota hai. Book chuno → EarnKaro page khulega → link banao → paste karo → <strong>Save link</strong>. Wahi link us book par lagega.</p>
+      <form class="admin-form grid3" id="blform" onsubmit="return false">
+        <label>Book<input id="blSearch" list="bllist" placeholder="title likho…">
+          <datalist id="bllist"></datalist>
+        </label>
+        <label>Affiliate link<input id="blLink" placeholder="https://earnkaro.com/..."></label>
+        <label>&nbsp;<button class="btn primary" type="button" id="blSave">Save link</button></label>
+        <div class="wide actions-row">
+          <a class="btn" id="blOpen" href="https://www.amazon.in" target="_blank" rel="noopener">Open Amazon search for this book ↗</a>
+          <span class="admin-msg" id="blmsg"></span>
+        </div>
+      </form>
+      <p class="muted small">Saved links: <strong id="blCount">0</strong> · <button class="btn tiny" id="blClear">Clear all links</button></p>
+
+      <h2>💰 Affiliate earnings tracker</h2>
+      <p class="muted small">Amazon/Flipkart dashboard se clicks aur commission type karo. Site khud nahi padh sakti — par hisaab yahan rehta hai. Sab kuch backup me chala jayega.</p>
+      <form id="aftform" class="admin-form grid2" onsubmit="return false">
+        <label>Month<input type="month" id="afmonth"></label>
+        <label>Network<select id="afnet"><option value="Amazon">Amazon</option><option value="Flipkart">Flipkart</option><option value="Other">Other</option></select></label>
+        <label>Clicks<input type="number" min="0" id="afclicks" placeholder="0"></label>
+        <label>Orders<input type="number" min="0" id="aforders" placeholder="0"></label>
+        <label>Commission (₹)<input type="number" step="0.01" min="0" id="afamt" placeholder="0.00"></label>
+        <label>Note<input id="afnote" placeholder="jaise: 12 orders, 4% rate"></label>
+        <div class="wide actions-row"><button class="btn primary" type="button" id="afadd">Add entry</button><span class="admin-msg" id="afmsg2"></span></div>
+      </form>
+      <div class="statgrid" style="margin:1rem 0">
+        <div class="stat"><span class="k">Total affiliate</span><span class="v" id="afTotal">—</span></div>
+        <div class="stat"><span class="k">Is mahine</span><span class="v" id="afMonth">—</span></div>
+        <div class="stat"><span class="k">Clicks</span><span class="v" id="afClicks">—</span></div>
+        <div class="stat"><span class="k">Conversion</span><span class="v" id="afConv">—</span></div>
+        <div class="stat"><span class="k">Amazon 3-sale goal</span><span class="v" id="afGoal">—</span></div>
+      </div>
+      <div class="tablewrap"><table class="atable"><thead><tr><th>Month</th><th>Network</th><th>Clicks</th><th>Orders</th><th>₹</th><th>Note</th><th></th></tr></thead><tbody id="afrows"></tbody></table></div>
+
+      <h2>Monetization</h2>
+      <p class="muted small">AdSense revenue cannot be read from this site (no server, no API key). Type the month's earnings from your AdSense dashboard — we compute the effective RPM and show a monthly trend.</p>
+
+      <form id="earnform" class="admin-form grid2">
+        <label>Month<input type="month" id="emonth" required></label>
+        <label>Earnings<input type="number" step="0.01" min="0" id="eamount" placeholder="0.00" required></label>
+        <label>Currency<select id="ecur"><option value="INR">₹ INR</option><option value="USD">$ USD</option></select></label>
+        <label>Note<input id="enote" placeholder="AdSense payout, direct deal…"></label>
+        <div class="wide actions-row"><button class="btn primary" type="submit">Save entry</button><span class="admin-msg" id="earnmsg"></span></div>
+      </form>
+
+      <div class="statgrid">
+        <div class="stat"><b id="mTotal">—</b><span>total earned</span></div>
+        <div class="stat"><b id="mMonth">—</b><span>this month</span></div>
+        <div class="stat"><b id="mRpm">—</b><span>effective RPM</span></div>
+        <div class="stat"><b id="mDeals">0</b><span>direct deals</span></div>
+      </div>
+
+      <div class="tablewrap"><table class="atable"><thead><tr><th>Month</th><th>Amount</th><th>Note</th><th></th></tr></thead><tbody id="earnrows"></tbody></table></div>
+      <p class="admin-msg" id="moneyms"></p>
+    </div>
+
+    <!-- ============ SETTINGS ============ -->
+    <div class="tabpane" id="tab-settings" style="display:none">
+      <h2>Contact &amp; Telegram</h2>
+      <form id="setform" class="admin-form grid2">
+        <label>Telegram username (without @)<input id="setTg" placeholder="openshelf_admin"></label>
+        <label>Telegram number (with country code)<input id="setTgn" placeholder="+919876543210"></label>
+        <label>WhatsApp — <em>optional, khaali chhodo to kahin nahi dikhega</em><input id="setWa" placeholder="919876543210"></label>
+        <label>Contact email<input id="setMail" placeholder="hello@example.com"></label>
+        <label>Site name<input id="setName" placeholder="OpenShelf"></label>
+        <div class="wide actions-row"><button class="btn primary" type="submit">Save settings</button><span class="admin-msg" id="setmsg"></span></div>
+      </form>
+
+      <h2>Ads setup</h2>
+      <p class="muted small">Free route: Adsterra / Monetag works with a free <code>workers.dev</code> address. Approval is up to the network. Get approved, copy the ad code, paste it below, then press <strong>Save &amp; publish ads</strong>.</p>
+      <form id="adsform" class="admin-form grid2">
+        <label>Ad network
+          <select id="adProvider">
+            <option value="adsterra">Adsterra</option>
+            <option value="monetag">Monetag</option>
+            <option value="adsense">Google AdSense</option>
+          </select>
+        </label>
+        <label class="chk"><input type="checkbox" id="adsEnabled"> Enable ads (only after approval and code added)</label>
+        <label class="wide">Ad code — top placement<textarea id="adTop" rows="3" placeholder="Paste the full ad snippet here"></textarea></label>
+        <label class="wide">Ad code — middle placement<textarea id="adMiddle" rows="3" placeholder="Second ad unit snippet"></textarea></label>
+        <label class="wide">Ad code — book page placement<textarea id="adBook" rows="3" placeholder="Third ad unit snippet"></textarea></label>
+        <label class="wide">Ad code — bottom placement<textarea id="adBottom" rows="3" placeholder="Fourth ad unit snippet"></textarea></label>
+        <label>AdSense publisher/client ID<input id="adsenseClient" placeholder="ca-pub-1234567890123456"></label>
+        <label>AdSense top slot ID<input id="adsenseTop" placeholder="1234567890"></label>
+        <label>AdSense middle slot ID<input id="adsenseMiddle" placeholder="1234567890"></label>
+        <label>AdSense bottom slot ID<input id="adsenseBottom" placeholder="1234567890"></label>
+        <div class="wide actions-row">
+          <button class="btn primary" type="submit">Save ad settings</button>
+          <button class="btn" type="button" id="adsPublish">💾 Save &amp; publish ads</button>
+          <span class="admin-msg" id="adsmsg"></span>
+        </div>
+      </form>
+
+      <h2>Affiliate &amp; sponsors</h2>
+      <p class="muted small">Paid route jab ads approval me atak jaye. Amazon tag milne par har book page par <strong>Buy on Amazon</strong> button aa jayega. Sponsor box me apna banner HTML (ya simple text) daal sakte ho.</p>
+      <form id="afform" class="admin-form grid2">
+        <label>EarnKaro / affiliate — har book par lagne wala link<br>
+          <span class="muted small" style="font-weight:400">{q} ki jagah book ka naam chala jayega</span>
+          <input id="setAffDef" placeholder="https://earnkaro.com/... ya https://www.amazon.in/s?k={q}&tag=yourtag-21">
+        </label>
+        <label>Button ka text<input id="setAffLabel" placeholder="Buy on Amazon / Buy this book"></label>
+        <label>Amazon Associates tag<input id="setAmz" placeholder="yourtag-21"></label>
+        <label>Flipkart Affiliate ID<input id="setFk" placeholder="optional"></label>
+        <label class="wide">Sponsor box HTML (home page, khaali = nahi dikhega)<textarea id="setSponsor" rows="3" placeholder="&lt;a href=&quot;https://...&quot;&gt;&lt;img src=&quot;...&quot;&gt;&lt;/a&gt;"></textarea></label>
+        <label>Affiliate disclosure line<input id="setDisc" placeholder="As an Amazon Associate we earn from qualifying purchases."></label>
+        <div class="wide actions-row"><button class="btn primary" type="submit">Save affiliate settings</button><span class="admin-msg" id="afmsg"></span></div>
+      </form>
+
+      <h2>Analytics</h2>
+      <form id="gcform" class="admin-form grid2">
+        <label>GoatCounter code (site code, e.g. <code>myshelf</code>)<input id="setGc" placeholder="myshelf"></label>
+        <div class="wide actions-row"><button class="btn primary" type="submit">Save analytics</button><span class="admin-msg" id="gcmsg"></span></div>
+      </form>
+      <p class="muted small">Free setup: <a href="https://www.goatcounter.com/signup" target="_blank" rel="noopener">goatcounter.com/signup</a> → pick a code → paste it above → download the settings file → upload it with the rest.</p>
+
+      <h2>Password</h2>
+      <form id="pwform" class="admin-form grid2">
+        <label>New password<input type="password" id="newpw" autocomplete="new-password"></label>
+        <label>Repeat<input type="password" id="newpw2" autocomplete="new-password"></label>
+        <div class="wide actions-row"><button class="btn" type="submit">Change password</button><span class="admin-msg" id="pwmsg"></span></div>
+      </form>
+    </div>
+
+    <!-- ============ BACKUP ============ -->
+    <div class="tabpane" id="tab-backup" style="display:none">
+      <h2>Backup &amp; restore</h2>
+      <p class="muted small">Books, earnings and settings all live in this browser. Download a backup before clearing browser data or moving to another computer.</p>
+      <div class="actions-row">
+        <button class="btn primary" id="bkDownload">⬇ Download full backup (.json)</button>
+        <label class="btn" style="cursor:pointer">⬆ Restore backup<input type="file" id="bkFile" accept=".json" style="display:none"></label>
+        <button class="btn danger" id="bkReset">Reset this browser</button>
+      </div>
+      <p class="admin-msg" id="bkmsg"></p>
+      <h2>⚡ Publish to the live site (one tap)</h2>
+      <div id="pubbox">
+        <p class="muted small" id="pubstate">Checking the server…</p>
+        <div class="actions-row" id="pubactions" style="display:none">
+          <button class="btn primary" id="pubAll">⚡ Publish everything</button>
+          <button class="btn" id="pubSettings">Settings</button>
+          <button class="btn" id="pubBooks">Books</button>
+          <button class="btn" id="pubStats">Stats</button>
+          <button class="btn" id="pubEarn">Earnings</button>
+        </div>
+        <p class="admin-msg" id="pubmsg"></p>
+      </div>
+
+      <details id="keywrap" style="margin:1rem 0">
+        <summary class="muted small" style="cursor:pointer">Publish key / server setup</summary>
+        <div class="admin-form grid2" style="margin-top:.8rem">
+          <label>Publish key <input id="pubkey" type="password" placeholder="jo Worker me set kiya hai" autocomplete="off"></label>
+          <label>Worker URL <input id="puburl" placeholder="https://openshelf.anilkumarshukla16031966.workers.dev"></label>
+          <div class="wide actions-row"><button class="btn" id="pubsave">Save</button><span class="admin-msg" id="pubkeymsg"></span></div>
+        </div>
+      </details>
+
+      <h2>Ya: manual file download</h2>
+      <p class="muted small">Agar publish key set nahi hai to file download karke upload karni padegi — jis tab me change kiya wahi file.</p>
+      <div class="actions-row">
+        <button class="btn primary" id="expBooks">⬇ books.json</button>
+        <button class="btn" id="expSettings">⬇ settings.json</button>
+        <button class="btn" id="expStats">⬇ stats.json</button>
+        <button class="btn" id="expEarn">⬇ earnings.json</button>
+      </div>
+      <p class="admin-msg" id="expmsg"></p>
+
+      <h2>What needs uploading after an edit</h2>
+      <div class="tablewrap"><table class="atable"><thead><tr><th>File</th><th>Kab badalta hai</th></tr></thead><tbody>
+        <tr><td><code>books.json</code></td><td>Books add/edit/delete karne par</td></tr>
+        <tr><td><code>settings.json</code></td><td>Telegram / email / analytics badalne par</td></tr>
+        <tr><td><code>stats.json</code></td><td>Traffic numbers / top books update karne par</td></tr>
+        <tr><td><code>earnings.json</code></td><td>Monetization entries save karne par</td></tr>
+      </tbody></table></div>
+    </div>
+  </section>
+</div>
+<script>
+document.addEventListener('DOMContentLoaded',function(){
+  var $=function(id){return document.getElementById(id);};
+  var K={data:'openshelf.data',pw:'openshelf.pwhash',mine:'openshelf.mine',
+         earn:'openshelf.earnings',set:'openshelf.settings',views:'openshelf.views'};
+  var DATA=null,EDIT=null,PAGE=1,PER=50;
+  var jget=function(k,d){try{var v=localStorage.getItem(k);return v?JSON.parse(v):d;}catch(e){return d;}};
+  var jset=function(k,v){localStorage.setItem(k,JSON.stringify(v));};
+  var getMine=function(){return jget(K.mine,[]);};
+  var setMine=function(v){jset(K.mine,v);};
+
+  /* ---------- password ---------- */
+  function sha256(str){
+    if(window.crypto&&crypto.subtle){
+      return crypto.subtle.digest('SHA-256',new TextEncoder().encode(str)).then(function(buf){
+        return Array.from(new Uint8Array(buf)).map(function(b){return b.toString(16).padStart(2,'0');}).join('');
+      });
+    }
+    return Promise.resolve('plain:'+str);
+  }
+  if(!localStorage.getItem(K.pw)){
+    $('loginsub').textContent='First time: set a password for this browser.';
+    $('pw2wrap').style.display='';$('loginsubmit').textContent='Set password';
+  }
+
+  /* ---- stay unlocked for 30 days (survives refresh, tab close, phone restart) ---- */
+  var SESSION_MS = 30 * 24 * 60 * 60 * 1000;
+  function sessionValid(){
+    try {
+      var raw = localStorage.getItem('openshelf.session');
+      if (!raw) return false;
+      var s = JSON.parse(raw);
+      if (!s || !s.t) return false;
+      if (Date.now() - Number(s.t) > SESSION_MS) return false;
+      // must match the current password hash, so changing the password logs out old devices
+      return s.h && s.h === localStorage.getItem(K.pw);
+    } catch (e) { return false; }
+  }
+  function writeSession(){
+    localStorage.setItem('openshelf.session', JSON.stringify({t: Date.now(), h: localStorage.getItem(K.pw)}));
+  }
+  $('forgot').addEventListener('click',function(e){
+    e.preventDefault();
+    if(confirm('Password reset karein? Aapke books aur settings safe rahenge (wo alag se saved hain).')){
+      localStorage.removeItem(K.pw);location.reload();
+    }
+  });
+  $('loginform').addEventListener('submit',function(e){
+    e.preventDefault();
+    var pw=$('pw').value;
+    if(pw.length<4){$('loginmsg').textContent='Password must be at least 4 characters.';return;}
+    var st=localStorage.getItem(K.pw);
+    if(!st){
+      if(pw!==$('pw2').value){$('loginmsg').textContent='Passwords do not match.';return;}
+      sha256(pw).then(function(h){localStorage.setItem(K.pw,h);openDash();});
+    } else {
+      sha256(pw).then(function(h){ if(h===st){openDash();} else {$('loginmsg').textContent='Wrong password.';} });
+    }
+  });
+  $('logoutbtn').addEventListener('click',function(){
+    localStorage.removeItem('openshelf.session');
+    $('dashview').style.display='none';$('loginview').style.display='';
+    $('pw').value='';$('loginmsg').textContent='';
+  });
+  $('pwform').addEventListener('submit',function(e){
+    e.preventDefault();
+    var a=$('newpw').value,b=$('newpw2').value;
+    if(a.length<4){$('pwmsg').textContent='At least 4 characters.';return;}
+    if(a!==b){$('pwmsg').textContent='Passwords do not match.';return;}
+    sha256(a).then(function(h){localStorage.setItem(K.pw,h);$('pwmsg').textContent='Password updated ✅';$('newpw').value='';$('newpw2').value='';});
+  });
+
+  /* ---------- tabs ---------- */
+  $('tabs').addEventListener('click',function(e){
+    var b=e.target.closest('.tab');if(!b)return;
+    [].forEach.call(document.querySelectorAll('.tab'),function(t){t.classList.remove('on');});
+    b.classList.add('on');
+    [].forEach.call(document.querySelectorAll('.tabpane'),function(p){p.style.display='none';});
+    $('tab-'+b.getAttribute('data-tab')).style.display='';
+  });
+
+  /* ---------- boot ---------- */
+  function openDash(){
+    writeSession();
+    $('loginview').style.display='none';$('dashview').style.display='';
+    var saved=jget(K.data,null);
+    if(saved){DATA=saved;render();}
+    else { reload(); }
+    fillSettings();fillAds();fillAff();renderEarnings();loadViews();renderViews();gcFetch();
+  }
+  function reload(){
+    $('dashmsg').textContent='Loading catalogue…';
+    OS.loadData(function(d){
+      if(!d){$('dashmsg').textContent='Could not load /books.json';return;}
+      DATA=d;
+      var mine=getMine();
+      DATA.b.forEach(function(b){ if(mine.indexOf(String(b.i))>-1) b._mine=1; });
+      jset(K.data,DATA);render();fillSettings();renderEarnings();loadViews();
+      $('dashmsg').textContent='Loaded '+d.b.length.toLocaleString('en-IN')+' books from the live site.';
+    });
+  }
+  $('reloadbtn').addEventListener('click',function(){
+    if(confirm('Live site se dobara load karein? Bina-export kiye changes chale jayenge.'))reload();
+  });
+
+  /* ---------- books ---------- */
+  function render(){
+    if(!DATA)return;
+    var mine=getMine();
+    $('statTotal').textContent=DATA.b.length.toLocaleString('en-IN');
+    $('statMine').textContent=mine.length;
+    $('statCovers').textContent=DATA.b.filter(function(b){return !!b.c;}).length.toLocaleString('en-IN');
+    $('statDesc').textContent=DATA.b.filter(function(b){return !!(b.s&&b.s.length);}).length.toLocaleString('en-IN');
+    rows();
+  }
+  function rows(){
+    if(!DATA)return;
+    var f=$('filter').value.trim().toLowerCase(),mine=getMine(),only=$('onlymine').checked;
+    var list=DATA.b.filter(function(b){
+      if(only&&mine.indexOf(String(b.i))===-1)return false;
+      if(!f)return true;
+      return b.t.toLowerCase().indexOf(f)>-1||b.a.toLowerCase().indexOf(f)>-1;
+    });
+    $('listcount').textContent='('+list.length.toLocaleString('en-IN')+')';
+    var pages=Math.max(1,Math.ceil(list.length/PER));if(PAGE>pages)PAGE=pages;
+    $('rows').innerHTML=list.slice((PAGE-1)*PER,PAGE*PER).map(function(b){
+      var isMine=mine.indexOf(String(b.i))>-1;
+      return '<tr'+(isMine?' class="mine"':'')+'>'+
+        '<td><input type="checkbox" class="rowchk" value="'+OS.esc(b.i)+'"></td>'+
+        '<td>'+(b.c?'<img src="'+OS.esc(b.c)+'" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()" style="width:26px;height:38px;object-fit:cover;border-radius:3px">':'—')+'</td>'+
+        '<td>'+OS.esc(b.t)+(isMine?' <span class="badge">new</span>':'')+'</td>'+
+        '<td>'+OS.esc(b.a)+'</td><td>'+(b.y||'')+'</td>'+
+        '<td class="muted">'+OS.esc((b.g||[]).join(', '))+'</td>'+
+        '<td><button class="btn tiny" data-edit="'+OS.esc(b.i)+'">Edit</button></td></tr>';
+    }).join('')||'<tr><td colspan="7" class="muted">No matches.</td></tr>';
+    $('listfoot').innerHTML=pages>1?('Page '+PAGE+' of '+pages+' · <a href="#" data-pg="'+(PAGE-1)+'">« prev</a> <a href="#" data-pg="'+(PAGE+1)+'">next »</a>'):'';
+  }
+  function blankForm(){
+    var f=$('bookform');['t','a','y','d','g','s','c','r','e'].forEach(function(k){f.elements[k].value='';});
+    EDIT=null;$('formtitle').textContent='Add a book';$('savebtn').textContent='Add book';$('cancelbtn').style.display='none';
+  }
+  $('bookform').addEventListener('submit',function(e){
+    e.preventDefault();
+    if(!DATA){$('dashmsg').textContent='Data not loaded yet.';return;}
+    var f=e.target,v=function(k){return (f.elements[k].value||'').trim();};
+    var book={i:EDIT||('u'+Date.now().toString(36)),t:v('t'),a:v('a'),
+      y:v('y')?parseInt(v('y'),10):null,d:v('d')?parseInt(v('d'),10):0,
+      g:v('g')?v('g').split(',').map(function(x){return x.trim();}).filter(Boolean).slice(0,4):[],
+      s:v('s'),c:v('c'),r:v('r'),e:v('e'),_mine:1};
+    if(!book.t||!book.a){$('dashmsg').textContent='Title and author are required.';return;}
+    var idx=-1;
+    for(var k=0;k<DATA.b.length;k++){if(String(DATA.b[k].i)===String(book.i)){idx=k;break;}}
+    if(idx>-1){DATA.b[idx]=Object.assign({},DATA.b[idx],book);}else{DATA.b.unshift(book);}
+    var mine=getMine();if(mine.indexOf(String(book.i))===-1){mine.push(String(book.i));setMine(mine);}
+    rebuildGenres();jset(K.data,DATA);render();blankForm();
+    $('dashmsg').textContent='Saved. Ab "Download books.json" dabao aur upload karo.';
+  });
+  $('cancelbtn').addEventListener('click',blankForm);
+  function rebuildGenres(){
+    var gc={};
+    DATA.b.forEach(function(b){(b.g||[]).forEach(function(g){gc[g]=(gc[g]||0)+1;});});
+    DATA.g=Object.keys(gc).map(function(g){return [g,gc[g]];}).sort(function(x,y){return y[1]-x[1];}).slice(0,40);
+    DATA.total=DATA.b.length;
+  }
+  $('rows').addEventListener('click',function(e){
+    var b=e.target.closest('button[data-edit]');if(!b)return;
+    var id=b.getAttribute('data-edit');
+    var book=DATA.b.filter(function(x){return String(x.i)===String(id);})[0];if(!book)return;
+    var f=$('bookform');
+    f.elements.t.value=book.t||'';f.elements.a.value=book.a||'';f.elements.y.value=book.y||'';
+    f.elements.d.value=book.d||'';f.elements.g.value=(book.g||[]).join(', ');
+    f.elements.s.value=book.s||'';f.elements.c.value=book.c||'';f.elements.r.value=book.r||'';f.elements.e.value=book.e||'';
+    EDIT=String(book.i);$('formtitle').textContent='Edit book';$('savebtn').textContent='Save changes';
+    $('cancelbtn').style.display='';window.scrollTo({top:0,behavior:'smooth'});
+  });
+  $('rows').addEventListener('change',function(){
+    $('deleterows').style.display=document.querySelectorAll('.rowchk:checked').length?'':'none';
+  });
+  $('deleterows').addEventListener('click',function(){
+    var ids=[].slice.call(document.querySelectorAll('.rowchk:checked')).map(function(c){return c.value;});
+    if(!ids.length)return;
+    if(!confirm(ids.length+' book(s) delete karein?'))return;
+    DATA.b=DATA.b.filter(function(b){return ids.indexOf(String(b.i))===-1;});
+    setMine(getMine().filter(function(x){return ids.indexOf(String(x))===-1;}));
+    rebuildGenres();jset(K.data,DATA);render();
+    $('dashmsg').textContent=ids.length+' book(s) deleted. Export karke upload karo.';
+  });
+  $('filter').addEventListener('input',function(){PAGE=1;rows();});
+  $('onlymine').addEventListener('change',function(){PAGE=1;rows();});
+  $('listfoot').addEventListener('click',function(e){
+    var a=e.target.closest('a[data-pg]');if(!a)return;e.preventDefault();
+    PAGE=Math.max(1,parseInt(a.getAttribute('data-pg'),10));rows();
+  });
+  $('exportbtn').addEventListener('click',function(){
+    if(!DATA)return;
+    rebuildGenres();
+    DATA.b.forEach(function(b){delete b._mine;});
+    download('books.json',JSON.stringify(DATA,null,1));
+    $('dashmsg').textContent='books.json downloaded ✅ — Cloudflare par upload karo.';
+  });
+
+  /* ---------- views (manual + imported) ---------- */
+  function loadViews(){
+    var v=jget(K.views,{});
+    if(!DATA)return;
+    DATA.b.forEach(function(b){ if(v[b.i]!=null) b.v=v[b.i]; });
+  }
+  $('syncviews').addEventListener('click',function(){
+    var raw=prompt('GoatCounter ke /book/ page se numbers paste karo.\nFormat: ek line me "book-id views", jaise:\n1342 47\n84 21');
+    if(!raw)return;
+    var v=jget(K.views,{}),n=0;
+    raw.split(/\n/).forEach(function(line){
+      var m=line.trim().match(/^(?:\/book\/)?([A-Za-z0-9_-]+)[\s,:=]+(\d+)$/);
+      if(m){v[m[1]]=parseInt(m[2],10);n++;}
+    });
+    if(!n){$('livemsg').textContent='Koi valid line nahi mili.';return;}
+    jset(K.views,v);loadViews();
+    if(DATA)jset(K.data,DATA);
+    renderViews();render();
+    $('livemsg').textContent=n+' books ke views save ho gaye ✅ (books.json bhi export karna).';
+  });
+  function renderViews(){
+    if(!DATA)return;
+    var v=jget(K.views,{});
+    var list=DATA.b.filter(function(b){return v[b.i]!=null;}).sort(function(a,b){return (v[b.i]||0)-(v[a.i]||0);}).slice(0,20);
+    $('topbooks').innerHTML=list.map(function(b,i){
+      return '<tr><td>'+(i+1)+'</td><td>'+OS.esc(b.t)+'</td><td>'+OS.esc(b.a)+'</td><td>'+OS.fmt(v[b.i])+'</td>'+
+        '<td><a class="btn tiny" href="/book.html?id='+encodeURIComponent(b.i)+'" target="_blank">Open</a></td></tr>';
+    }).join('')||'<tr><td colspan="5" class="muted">Abhi koi views import nahi hue.</td></tr>';
+  }
+
+  /* ---------- live traffic (GoatCounter API) ---------- */
+  function gcFetch(){
+    var s=jget(K.set,{}),code=(s.gc||'').trim();
+    if(!code){
+      $('livemsg').textContent='Settings tab me GoatCounter code daalo, phir ye numbers apne aap aayenge.';
+      $('liveToday').textContent='—';$('liveVisitors').textContent='—';
+      $('live7').textContent='—';$('live30').textContent='—';$('pathtable').innerHTML='';
+      return;
+    }
+    $('livemsg').textContent='GoatCounter se numbers la rahe hain…';
+    $('opengc').href='https://'+code+'.goatcounter.com';
+    var base='https://'+code+'.goatcounter.com/api/v0';
+    var hdr={};
+    fetch(base+'/stats/total',{headers:hdr}).then(function(r){
+      if(!r.ok)throw new Error('HTTP '+r.status);
+      return r.json();
+    }).then(function(t){
+      // API shape varies; use whatever counters come back
+      var tot=(t.total&&t.total[0]&&t.total[0].count)||t.count||null;
+      $('live30').textContent=tot!=null?OS.fmt(tot):'—';
+      $('liveToday').textContent='see dashboard';
+      $('liveVisitors').textContent='see dashboard';
+      $('live7').textContent='see dashboard';
+      $('livemsg').textContent='Total views: '+(tot!=null?OS.fmt(tot):'—')+'. Detailed daily numbers ke liye GoatCounter dashboard kholo (public API me token chahiye).';
+      renderViews();
+    }).catch(function(){
+      $('livemsg').textContent='GoatCounter ka public API token maangta hai. Numbers manual paste kar sakte ho, ya dashboard khol lo.';
+      $('liveToday').textContent='—';$('liveVisitors').textContent='—';$('live7').textContent='—';$('live30').textContent='—';
+    });
+  }
+
+  /* ---------- earnings ---------- */
+  function renderEarnings(){
+    var list=jget(K.earn,[]);
+    var total=0,cur='INR';
+    var sym={INR:'₹',USD:'$'};
+    list.forEach(function(e){total+=Number(e.amount)||0;cur=e.cur||cur;});
+    $('mTotal').textContent=(sym[cur]||'₹')+Math.round(total).toLocaleString('en-IN');
+    $('mDeals').textContent=list.length;
+    var now=new Date().toISOString().slice(0,7);
+    var m=list.filter(function(e){return e.month===now;}).reduce(function(s,e){return s+(Number(e.amount)||0);},0);
+    $('mMonth').textContent=(sym[cur]||'₹')+Math.round(m).toLocaleString('en-IN');
+    var s=jget(K.set,{}),views=Number(s.monthViews)||0;
+    var rpm=views>0?(total/views*1000):0;
+    $('mRpm').textContent=views>0?((sym[cur]||'₹')+rpm.toFixed(2)):'—';
+    $('earnrows').innerHTML=list.slice().sort(function(a,b){return b.month.localeCompare(a.month);}).map(function(e){
+      return '<tr><td>'+OS.esc(e.month)+'</td><td>'+(sym[e.cur||cur]||'₹')+(Number(e.amount)||0).toFixed(2)+'</td><td class="muted">'+OS.esc(e.note||'')+'</td>'+
+        '<td><button class="btn tiny" data-del="'+OS.esc(e.month)+'">Delete</button></td></tr>';
+    }).join('')||'<tr><td colspan="4" class="muted">Abhi koi entry nahi.</td></tr>';
+  }
+  $('earnform').addEventListener('submit',function(e){
+    e.preventDefault();
+    var list=jget(K.earn,[]);
+    var entry={month:$('emonth').value,amount:Number($('eamount').value)||0,cur:$('ecur').value,note:$('enote').value};
+    if(!entry.month){$('earnmsg').textContent='Month chuno.';return;}
+    var i=-1;for(var k=0;k<list.length;k++){if(list[k].month===entry.month){i=k;break;}}
+    if(i>-1)list[i]=entry;else list.push(entry);
+    jset(K.earn,list);renderEarnings();
+    $('earnmsg').textContent='Saved ✅ (export/backup me shaamil hai)';
+    $('eamount').value='';$('enote').value='';
+  });
+  $('earnrows').addEventListener('click',function(e){
+    var b=e.target.closest('button[data-del]');if(!b)return;
+    var m=b.getAttribute('data-del');
+    jset(K.earn,jget(K.earn,[]).filter(function(x){return x.month!==m;}));
+    renderEarnings();
+  });
+
+  /* ---------- settings ---------- */
+  function fillSettings(){
+    var s=jget(K.set,{});
+    fetch(((OS.cfg&&OS.cfg.apiBase)||'')+'/settings.json',{cache:'no-store'}).then(function(r){return r.json();}).then(function(remote){
+      if(!remote)return;
+      var cur=jget(K.set,{});
+      if(!cur.gc&&remote.gc) $('setGc').value=remote.gc;
+      if(!cur.tg&&!$('setTg').value) $('setTg').value=remote.telegram||'';
+    }).catch(function(){});
+    $('setTg').value=s.tg||(OS.cfg.telegram||'');
+    $('setTgn').value=s.tgn||(OS.cfg.telegramNumber||'');
+    $('setWa').value=s.wa||(OS.cfg.whatsapp||'');
+    $('setMail').value=s.mail||(OS.cfg.contact||'');
+    $('setName').value=s.name||(OS.cfg.siteName||'');
+    $('setGc').value=s.gc||(OS.cfg.gc||'');
+  }
+  $('setform').addEventListener('submit',function(e){
+    e.preventDefault();
+    var s=jget(K.set,{});
+    s.tg=$('setTg').value.trim().replace(/^@/,'');
+    s.tgn=$('setTgn').value.trim();
+    s.wa=$('setWa').value.replace(/\D/g,'');
+    s.mail=$('setMail').value.trim();s.name=$('setName').value.trim();
+    jset(K.set,s);
+    $('setmsg').textContent='Saved locally ✅ — settings.json export karke upload karo.';
+  });
+  $('gcform').addEventListener('submit',function(e){
+    e.preventDefault();
+    var s=jget(K.set,{});s.gc=$('setGc').value.trim().replace(/^https?:\/\//,'').replace(/\.goatcounter\.com\/?$/,'');
+    jset(K.set,s);
+    $('gcmsg').textContent='Analytics code saved ✅';
+    gcFetch();
+  });
+
+  /* ---------- backup ---------- */
+  function download(name,text){
+    var blob=new Blob([text],{type:'application/json'});
+    var a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;
+    document.body.appendChild(a);a.click();a.remove();
+  }
+  $('bkDownload').addEventListener('click',function(){
+    var bundle={exported:new Date().toISOString(),
+      books:DATA?DATA.b:null,genres:DATA?DATA.g:null,
+      earnings:jget(K.earn,[]),affiliate:affEntries(),affLinks:affLinks(),settings:jget(K.set,{}),views:jget(K.views,{}),mine:getMine()};
+    download('openshelf-backup-'+new Date().toISOString().slice(0,10)+'.json',JSON.stringify(bundle,null,1));
+    $('bkmsg').textContent='Backup downloaded ✅';
+  });
+  $('bkFile').addEventListener('change',function(e){
+    var f=e.target.files[0];if(!f)return;
+    var rd=new FileReader();
+    rd.onload=function(){
+      try{
+        var b=JSON.parse(rd.result);
+        if(b.books){DATA={total:b.books.length,b:b.books,g:b.genres||[]};jset(K.data,DATA);}
+        if(b.earnings)jset(K.earn,b.earnings);
+        if(b.affiliate)jset(AF,b.affiliate);
+        if(b.affLinks)jset(AFL,b.affLinks);
+        if(b.settings)jset(K.set,b.settings);
+        if(b.views)jset(K.views,b.views);
+        if(b.mine)setMine(b.mine);
+        render();fillSettings();fillAds();fillAff();renderEarnings();loadViews();renderViews();
+        $('bkmsg').textContent='Backup restored ✅';
+      }catch(err){$('bkmsg').textContent='File padhi nahi ja saki: '+err.message;}
+    };
+    rd.readAsText(f);
+  });
+  $('bkReset').addEventListener('click',function(){
+    if(!confirm('Is browser ka saara admin data delete karein? (Backup liya hai na?)'))return;
+    [K.data,K.pw,K.mine,K.earn,K.set,K.views,AF,AFL,'openshelf.session'].forEach(function(k){localStorage.removeItem(k);});
+    location.reload();
+  });
+
+  /* ---------- publish single files ---------- */
+  function publishSettings(){
+    var s=jget(K.set,{});
+    var cfgNow=(window.OS&&OS.cfg)||{};
+    var out={
+      siteName: s.name || cfgNow.siteName || 'OpenShelf',
+      tagline: cfgNow.tagline || '',
+      contactEmail: s.mail || cfgNow.contact || '',
+      telegram: (s.tg||'').replace(/^@/,''),
+      telegramUrl: s.tg ? 'https://t.me/'+s.tg.replace(/^@/,'') : '',
+      telegramNumber: s.tgn || '',
+      whatsapp: s.wa || '',
+      showWhatsapp: !!s.wa,
+      adsEnabled: s.adsEnabled!==undefined?!!s.adsEnabled:!!cfgNow.adsEnabled,
+      adsProvider: s.adsProvider || cfgNow.adsProvider || 'adsterra',
+      adCodes: s.adCodes || {top:'',middle:'',book:'',bottom:''},
+      adsenseClient: s.adsenseClient || cfgNow.adsenseClient || '',
+      amazonTag: s.amz || cfgNow.amazonTag || '',
+      affDefault: s.affDef || cfgNow.affDefault || '',
+      affLabel: s.affLabel || cfgNow.affLabel || 'Buy on Amazon',
+      affLinks: s.affLinks || affLinks() || {},
+      flipkartId: s.fk || cfgNow.flipkartId || '',
+      sponsor: s.sponsor || cfgNow.sponsor || '',
+      disclosure: s.disc || cfgNow.disclosure || '',
+      adsenseSlots: s.adsenseSlots || {top:'',middle:'',bottom:''},
+      adsense: cfgNow.adsense || {client:'',slots:{top:'',middle:'',bottom:''}},
+      analytics: {provider:'goatcounter', goatcounterCode: s.gc || cfgNow.gc || ''},
+      adPackages: cfgNow.packages || [],
+      monetization: {currency: cfgNow.currency || 'INR', rpm: cfgNow.rpm || 0}
+    };
+    return out;
+  }
+  $('expSettings').addEventListener('click',function(){
+    download('settings.json', JSON.stringify(publishSettings(),null,1));
+    $('expmsg').textContent='settings.json downloaded ✅ — upload karo, site turant naye Telegram/email use karegi.';
+  });
+  function buildStats(){
+    var v=jget(K.views,{});
+    var earn=jget(K.earn,[]);
+    var total=earn.reduce(function(a,e){return a+(Number(e.amount)||0);},0);
+    var top=[];
+    if(DATA) top=DATA.b.filter(function(b){return v[b.i]!=null;}).sort(function(a,b){return (v[b.i]||0)-(v[a.i]||0);}).slice(0,25)
+      .map(function(b){return {id:b.i,title:b.t,author:b.a,views:v[b.i]};});
+    var out={
+      updated: new Date().toISOString(),
+      todayViews: Number($('liveToday').textContent.replace(/[^0-9]/g,''))||0,
+      todayVisitors: Number($('liveVisitors').textContent.replace(/[^0-9]/g,''))||0,
+      views7: Number($('live7').textContent.replace(/[^0-9]/g,''))||0,
+      views30: Number($('live30').textContent.replace(/[^0-9]/g,''))||0,
+      monthViews: Number(jget(K.set,{}).monthViews)||0,
+      monthVisitors: Number(jget(K.set,{}).monthVisitors)||0,
+      cpm: Number(jget(K.set,{}).cpm)||0,
+      currency: (jget(K.set,{}).currency)||'INR',
+      totalEarned: total,
+      topBooks: top,
+      paths: []
+    };
+    return out;
+  }
+  $('expStats').addEventListener('click',function(){
+    download('stats.json', JSON.stringify(buildStats(),null,1));
+    $('expmsg').textContent='stats.json downloaded ✅';
+  });
+  $('expEarn').addEventListener('click',function(){
+    download('earnings.json', JSON.stringify({entries:jget(K.earn,[])},null,1));
+    $('expmsg').textContent='earnings.json downloaded ✅';
+  });
+  $('expBooks').addEventListener('click',function(){ $('exportbtn').click(); });
+
+  /* ================= affiliate + sponsors ================= */
+  /* ================= per-book affiliate links ================= */
+  var AFL='openshelf.afflinks';
+  function affLinks(){
+    var local=jget(AFL,null);
+    if(local && Object.keys(local).length) return local;
+    var cfg=(window.OS&&OS.cfg)||{};
+    return cfg.affLinks||{};
+  }
+  function bookById(id){
+    if(!DATA||!DATA.b) return null;
+    for(var i=0;i<DATA.b.length;i++){ if(String(DATA.b[i].i)===String(id)) return DATA.b[i]; }
+    return null;
+  }
+  function fillBookList(){
+    var dl=$('bllist');
+    if(!dl||!DATA||!DATA.b) return;
+    dl.innerHTML=DATA.b.slice(0,600).map(function(b){
+      return '<option value="'+escA(b.t)+' - '+escA(b.a)+'"></option>';
+    }).join('');
+  }
+  function selectedBook(){
+    var v=$('blSearch').value.trim();
+    if(!v||!DATA||!DATA.b) return null;
+    for(var i=0;i<DATA.b.length;i++){ if(String(DATA.b[i].t)===v) return DATA.b[i]; }
+    var t=v.split(' - ')[0].split(' — ')[0].split(' - ')[0].trim();
+    for(var j=0;j<DATA.b.length;j++){ if(String(DATA.b[j].t)===t) return DATA.b[j]; }
+    return null;
+  }
+  function refreshBookTools(){
+    var b=selectedBook(), open=$('blOpen');
+    if(b){
+      open.href='https://www.amazon.in/s?k='+encodeURIComponent(b.t+' '+(b.a||''));
+      open.textContent='Amazon search: '+(b.t.length>26?b.t.slice(0,26)+'...':b.t);
+      $('blLink').value=affLinks()[String(b.i)]||'';
+    }else{
+      open.href='https://www.amazon.in';
+      open.textContent='Open Amazon search';
+      $('blLink').value='';
+    }
+    $('blCount').textContent=Object.keys(affLinks()).length;
+  }
+  $('blSearch').addEventListener('input',refreshBookTools);
+  $('blSearch').addEventListener('change',refreshBookTools);
+  $('blSave').addEventListener('click',function(){
+    var b=selectedBook();
+    if(!b){ $('blmsg').textContent='Pehle list se book chuno.'; return; }
+    var url=$('blLink').value.trim();
+    if(!url){ $('blmsg').textContent='Affiliate link paste karo.'; return; }
+    if(!/^https?:\/\//i.test(url)){ $('blmsg').textContent='Link https:// se shuru hona chahiye.'; return; }
+    var m=Object.assign({},affLinks()); m[String(b.i)]=url; jset(AFL,m);
+    $('blmsg').textContent='Link save ho gaya: '+b.t.slice(0,30)+' — ab Backup tab se publish karo.';
+    refreshBookTools();
+  });
+  $('blClear').addEventListener('click',function(){
+    if(!confirm('Saare per-book links delete karein?'))return;
+    jset(AFL,{}); $('blmsg').textContent='Saare links clear ho gaye.'; refreshBookTools();
+  });
+
+  var AF='openshelf.aff';
+  function affEntries(){ return jget(AF,[]); }
+  function money2(n){ return '₹'+(Number(n)||0).toLocaleString('en-IN',{maximumFractionDigits:2}); }
+  function escA(t){ return String(t==null?'':t).replace(/[&<>"]/g,function(c){return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c];}); }
+
+  function renderAff(){
+    var list=affEntries();
+    $('afrows').innerHTML=list.length? list.map(function(e,i){
+      return '<tr><td>'+escA(e.m)+'</td><td>'+escA(e.net)+'</td><td>'+e.c+'</td><td>'+e.o+'</td>'+
+             '<td>'+money2(e.a)+'</td><td>'+escA(e.n||'')+'</td>'+
+             '<td><button class="btn tiny danger" data-afdel="'+i+'">×</button></td></tr>';
+    }).join('') : '<tr><td colspan="7" class="muted">Abhi koi entry nahi — upar se add karo.</td></tr>';
+    var total=list.reduce(function(a,e){return a+(Number(e.a)||0);},0);
+    var clicks=list.reduce(function(a,e){return a+(Number(e.c)||0);},0);
+    var orders=list.reduce(function(a,e){return a+(Number(e.o)||0);},0);
+    var now=new Date().toISOString().slice(0,7);
+    var month=list.filter(function(e){return e.m===now;}).reduce(function(a,e){return a+(Number(e.a)||0);},0);
+    $('afTotal').textContent=money2(total);
+    $('afMonth').textContent=money2(month);
+    $('afClicks').textContent=clicks.toLocaleString('en-IN');
+    $('afConv').textContent=clicks?((orders/clicks)*100).toFixed(1)+'%':'—';
+    var sales=orders;
+    $('afGoal').textContent=sales>=3? ('✅ '+sales+' sales — Amazon full approval ke liye kaafi') : (sales+' / 3 qualifying sales');
+    $('afGoal').style.color=sales>=3?'#2e7d32':'';
+  }
+
+  function fillAff(){
+    var s=jget(K.set,{});
+    var cfg=(window.OS&&OS.cfg)||{};
+    $('setAffDef').value=s.affDef||cfg.affDefault||'';
+    $('setAffLabel').value=s.affLabel||cfg.affLabel||'Buy this book';
+    fillBookList();refreshBookTools();
+    $('setAmz').value=s.amz||cfg.amazonTag||'';
+    $('setFk').value=s.fk||cfg.flipkartId||'';
+    $('setSponsor').value=s.sponsor||cfg.sponsor||'';
+    $('setDisc').value=s.disc||cfg.disclosure||'As an Amazon Associate we earn from qualifying purchases.';
+    if(!$('afmonth').value) $('afmonth').value=new Date().toISOString().slice(0,7);
+    renderAff();
+  }
+
+  $('afform').addEventListener('submit',function(e){
+    e.preventDefault();
+    var s=jget(K.set,{});
+    s.amz=$('setAmz').value.trim();
+    s.fk=$('setFk').value.trim();
+    s.sponsor=$('setSponsor').value.trim();
+    s.disc=$('setDisc').value.trim();
+    if(window.OS&&OS.cfg){ OS.cfg.amazonTag=s.amz; OS.cfg.sponsor=s.sponsor; OS.cfg.disclosure=s.disc; }
+    jset(K.set,s);
+    $('afmsg').textContent='Affiliate settings save ho gayi ✅ — Backup tab se publish karo.';
+  });
+
+  $('afadd').addEventListener('click',function(){
+    var e={m:$('afmonth').value||new Date().toISOString().slice(0,7),
+           net:$('afnet').value,
+           c:Number($('afclicks').value)||0,
+           o:Number($('aforders').value)||0,
+           a:Number($('afamt').value)||0,
+           n:$('afnote').value.trim()};
+    if(!e.a && !e.c && !e.o){ $('afmsg2').textContent='Kam se kam clicks, orders ya commission daalo.'; return; }
+    var list=affEntries(); list.unshift(e); jset(AF,list.slice(0,200));
+    $('afclicks').value=''; $('aforders').value=''; $('afamt').value=''; $('afnote').value='';
+    $('afmsg2').textContent='Entry add ho gayi ✅';
+    renderAff();
+  });
+
+  $('afrows').addEventListener('click',function(e){
+    var b=e.target.closest('button[data-afdel]'); if(!b)return;
+    var list=affEntries(); list.splice(Number(b.getAttribute('data-afdel')),1); jset(AF,list); renderAff();
+  });
+
+  /* ================= ads setup ================= */
+  function fillAds(remote){
+    var saved=jget(K.set,{}), cfg=remote||(window.OS&&OS.cfg)||{};
+    var codes=saved.adCodes||cfg.adCodes||{}, slots=saved.adsenseSlots||cfg.adsenseSlots||{};
+    $('adsEnabled').checked=saved.adsEnabled!==undefined?!!saved.adsEnabled:!!cfg.adsEnabled;
+    $('adProvider').value=saved.adsProvider||cfg.adsProvider||'adsterra';
+    $('adTop').value=codes.top||'';
+    $('adMiddle').value=codes.middle||'';
+    $('adBook').value=codes.book||'';
+    $('adBottom').value=codes.bottom||'';
+    $('adsenseClient').value=saved.adsenseClient||cfg.adsenseClient||'';
+    $('adsenseTop').value=slots.top||'';
+    $('adsenseMiddle').value=slots.middle||'';
+    $('adsenseBottom').value=slots.bottom||'';
+  }
+  function saveAdsForm(){
+    var s=jget(K.set,{});
+    s.adsEnabled=$('adsEnabled').checked;
+    s.adsProvider=$('adProvider').value;
+    s.adCodes={top:$('adTop').value.trim(),middle:$('adMiddle').value.trim(),
+               book:$('adBook').value.trim(),bottom:$('adBottom').value.trim()};
+    s.adsenseClient=$('adsenseClient').value.trim();
+    s.adsenseSlots={top:$('adsenseTop').value.trim(),middle:$('adsenseMiddle').value.trim(),
+                    bottom:$('adsenseBottom').value.trim()};
+    /* keep the live page in sync straight away */
+    if(window.OS&&OS.cfg){
+      OS.cfg.adsEnabled=s.adsEnabled; OS.cfg.adsProvider=s.adsProvider;
+      OS.cfg.adCodes=s.adCodes; OS.cfg.adsenseClient=s.adsenseClient;
+      OS.cfg.adsenseSlots=s.adsenseSlots;
+    }
+    jset(K.set,s);
+    return s;
+  }
+  $('adsform').addEventListener('submit',function(e){
+    e.preventDefault();
+    saveAdsForm();
+    $('adsmsg').textContent='Ads settings save ho gayi ✅';
+  });
+  $('adsPublish').addEventListener('click',function(){
+    saveAdsForm();
+    $('adsmsg').textContent='Publishing…';
+    publish('settings.json').then(function(ok){
+      if(ok){ $('adsmsg').textContent='✅ Ads live ho gaye — site refresh karo (Ctrl+Shift+R).'; }
+      else { $('adsmsg').textContent='Publish nahi hua — "⬇ settings.json" download karke upload karo.'; }
+    });
+  });
+
+  /* ================= one-tap publish ================= */
+  var PK='openshelf.pubkey', PU='openshelf.puburl';
+  function pubBase(){
+    var saved=localStorage.getItem(PU);
+    var base=saved||((window.OS&&OS.cfg&&OS.cfg.apiBase)||'')||location.origin;
+    return base.replace(/\/+$/,'');
+  }
+  function pubKey(){ return localStorage.getItem(PK)||''; }
+
+  function pubPayload(which){
+    if(which==='settings.json') return publishSettings();
+    if(which==='books.json')    return DATA;
+    if(which==='stats.json')    return buildStats();
+    if(which==='earnings.json') return {entries:jget(K.earn,[])};
+    return null;
+  }
+
+  function publish(which){
+    var payload=pubPayload(which);
+    if(!payload){ $('pubmsg').textContent='Data load nahi hua — reload karke try karo.'; return Promise.resolve(false); }
+    var key=pubKey();
+    if(!key){ $('keywrap').open=true; $('pubmsg').textContent='Pehle publish key daalo (neeche box me).'; return Promise.resolve(false); }
+    $('pubmsg').textContent='Publishing '+which+'…';
+    return fetch(pubBase()+'/api/publish/'+which,{
+      method:'POST',
+      headers:{'content-type':'application/json','x-publish-key':key},
+      body:JSON.stringify(payload)
+    }).then(function(r){return r.json().then(function(j){return {ok:r.ok,j:j};});})
+      .then(function(x){
+        if(x.ok&&x.j.ok){ $('pubmsg').textContent='✅ '+which+' live ho gaya ('+(x.j.bytes||0).toLocaleString()+' bytes). Koi upload nahi chahiye.'; return true; }
+        $('pubmsg').textContent='❌ '+(x.j.error||'publish failed')+((x.j.error||'').indexOf('key')>=0?' — publish key galat hai.':'');
+        return false;
+      })
+      .catch(function(e){ $('pubmsg').textContent='❌ Server tak nahi pahuncha: '+e.message; return false; });
+  }
+
+  function pubCheck(){
+    fetch(pubBase()+'/api/health',{cache:'no-store'}).then(function(r){return r.json();}).then(function(j){
+      if(j&&j.ok&&j.kv){
+        $('pubstate').innerHTML='✅ One-tap publish <strong>ready</strong>'+(j.keyConfigured?'':' — <span class="bad">par Worker me PUBLISH_KEY set nahi hai</span>');
+        $('pubactions').style.display='';
+      }else{
+        $('pubstate').innerHTML='⚠️ One-tap publish <strong>off</strong> — is worker me KV binding nahi hai. Manual download/upload chalega.';
+      }
+    }).catch(function(){
+      $('pubstate').innerHTML='⚠️ Server se baat nahi hui — manual download/upload use karo.';
+    });
+  }
+  $('pubAll').addEventListener('click',function(){
+    $('pubAll').disabled=true;
+    publish('settings.json')
+      .then(function(){return publish('books.json');})
+      .then(function(){return publish('stats.json');})
+      .then(function(){return publish('earnings.json');})
+      .then(function(){ $('pubAll').disabled=false; $('pubmsg').textContent='✅ Sab publish ho gaya — site refresh karo.'; });
+  });
+  $('pubSettings').addEventListener('click',function(){publish('settings.json');});
+  $('pubBooks').addEventListener('click',function(){publish('books.json');});
+  $('pubStats').addEventListener('click',function(){publish('stats.json');});
+  $('pubEarn').addEventListener('click',function(){publish('earnings.json');});
+  $('pubsave').addEventListener('click',function(){
+    localStorage.setItem(PK,$('pubkey').value.trim());
+    localStorage.setItem(PU,($('puburl').value.trim()||location.origin));
+    $('pubkeymsg').textContent='Saved ✅'; pubCheck();
+  });
+  (function(){
+    $('pubkey').value=pubKey();
+    $('puburl').value=localStorage.getItem(PU)||((window.OS&&OS.cfg&&OS.cfg.apiBase)||'');
+    pubCheck();
+  })();
+
+  // populate month input with current month
+  try{ $('emonth').value=new Date().toISOString().slice(0,7); }catch(e){}
+
+  // 30-day session: skip the login screen entirely
+  if(localStorage.getItem(K.pw) && sessionValid()){ openDash(); }
+
+  /* site.js loads settings.json asynchronously; re-fill the forms once it lands */
+  document.addEventListener('os:cfg', function(){
+    try{
+      if($('dashview') && $('dashview').style.display !== 'none'){
+        fillSettings(); fillAds(); fillAff(); refreshBookTools();
+      }
+    }catch(e){}
+  });
+});
+</script>
+
+<div class="wrap"><div data-ad="bottom"></div></div>
+</main>
+<footer class="site-footer">
+  <div class="wrap">
+    <p><strong>OpenShelf</strong> — free public-domain titles, served from a static site.</p>
+    <p class="muted">
+      <span class="contact-row">Ads &amp; partnerships: <a href="#" data-tg-link>Telegram <span data-tg>—</span></a></span>
+      <span class="contact-row"> · <a href="/advertise.html">Advertising</a></span>
+      <span class="contact-row"> · <a href="#" data-wa-link>WhatsApp</a></span>
+      <span class="contact-row"> · <a href="/privacy.html">Privacy</a></span>
+    </p>
+    <p class="muted"><a href="/admin#login" id="adminbtn" rel="nofollow" title="Site admin">Admin</a></p>
+  </div>
+</footer>
+<script>window.__SITE__={"siteName":"OpenShelf","tagline":"1,259 free public-domain books — searchable, with covers and instant reading links.","contact":"","telegram":"openshelf_admin","telegramUrl":"https://t.me/openshelf_admin","telegramNumber":"","showWhatsapp":false,"whatsapp":"","siteUrl":"https://openshelf.anilkumarshukla16031966.workers.dev","apiBase":"","adsEnabled":false,"adsProvider":"adsterra","adCodes":{"top":"","middle":"","book":"","bottom":""},"adsenseClient":"","adsenseSlots":{"top":"","middle":"","bottom":""},"packages":[{"name":"Starter","price":499,"period":"month","perks":["Home page banner","1,000+ monthly readers","Basic placement"]},{"name":"Growth","price":1499,"period":"month","perks":["Home + Browse banners","Sidebar placement","Priority support","Monthly report"]},{"name":"Premium","price":4999,"period":"month","perks":["All placements","Top of every page","Featured book slot","Dedicated ad page"]}],"currency":"INR","rpm":0,"gc":""};</script>
+<script src="/site.js" defer></script>
+<script>
+/* Ek hi "Admin" button: agar admin pehle se logged-in hai to seedha dashboard,
+   warna login screen. Public visitors ko "Admin" nahi dikhta. */
+(function(){
+  var d = document.getElementById('adminbtn');
+  if (!d) return;
+  try {
+    var s = localStorage.getItem('openshelf.session');
+    var h = localStorage.getItem('openshelf.pwhash');
+    if (s && h) {
+      var o = JSON.parse(s);
+      if (o && o.h === h && (Date.now() - o.t) < 2592000000) {
+        d.setAttribute('href', '/admin');
+        d.title = 'Admin dashboard';
+      }
+    }
+  } catch (e) {}
+})();
+</script>
+</body>
+</html>
