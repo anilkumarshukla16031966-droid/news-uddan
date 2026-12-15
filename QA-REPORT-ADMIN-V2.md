@@ -1,48 +1,34 @@
 # News Uddan Admin Workflow v2 — QA report
 
 **Verification date:** 2026-12-12  
-**Workspace:** isolated working copy at `/home/user/news-uddan-admin-workflow-v2/`  
-**Deployment/live data:** none; this report describes local checks and read-only public-page inspection only.
+**Workspace:** isolated candidate at `/home/user/news-uddan-admin-workflow-v2/`  
+**Deployment/live data:** no deployment or live-settings edit was made. This report includes read-only public-page inspection and isolated local tests only.
 
-## Results
+## Ad-display diagnosis
+
+A read-only GET of `https://news-uddan.onrender.com/` returned HTTP 200 and server-rendered five ad placements. The live HTML contained five `iframe srcdoc` + `sandbox="allow-scripts"` wrappers around provider code: one 728×90 unit and the same 320×50 unit repeated in four placements. The page also contained the AdSense loader/Publisher ID but **zero manual `data-ad-slot` units**. AdSense Auto ads could still be configured separately; that account setting was not verified. The ad CSS does not hide `.adbox`, and no client-side code was found that removes or replaces these containers. This shows the slots reach the HTML; it does not prove that a provider script loads or returns an ad.
+
+The renderer's custom sandboxed `srcdoc` changes the context in which banner snippets run. Adsterra's own banner guide says to copy the generated code unchanged and place it in the page body; its Blogspot guide says each banner code is unique to one placement on one page. The repeated 320×50 key is therefore not a valid way to populate four separate slots. The loader alone does not create a manual AdSense placement without a unit containing `data-ad-slot`; Auto ads are a separate account configuration and remain unverified. The current public `bauval.org/22/<key>` host has not been verified as an authorized provider domain, so the candidate does not claim that the existing generated-looking snippet is valid.
+
+Sources: [Adsterra banner placement guide](https://adsterra.com/blog/how-banner-ads-make-money/) · [Adsterra code/placement guidance](https://adsterra.com/blog/how-to-monetize-blogspot-websites/)
+
+## Candidate changes
+
+- Removed synthesized Adsterra key/URL snippets from default settings. Placement defaults are blank; paste the provider's complete, exact generated code instead of building a URL from a key.
+- Complete AdSense units and structurally valid `atOptions` banner snippets with an HTTPS script URL containing the same key render directly in their page-body slot. This is structural detection only; it does not authenticate the host, account, approval, or fill. Other arbitrary scripts remain sandboxed.
+- A recognized `atOptions.key` or AdSense `data-ad-slot` is rendered at most once per page. Repeated fields use the house-ad fallback rather than sending the same unit multiple times.
+- Middle/sidebar selection stays within the 320px fit limit; an oversized 728×90 code is not forced into the narrow sidebar. Admin instructions now distinguish the AdSense loader from a unit and require unique provider code for separate placements.
+
+## Local verification
 
 - `node --check` passed for all **20 root JavaScript files**.
-- `npm test` passed: **38 tests, 38 passed, 0 failed**.
-- Tests use temporary directories, an isolated local child server, and local image fixtures. No production settings, external RSS refresh, external image host, or ad-network script was changed or executed.
+- `npm test`: **38 passed, 0 failed**.
+- New server-workflow coverage confirms direct page-body markup for a complete banner snippet, one use of a repeated unit key per page, AdSense unit handling, and safe sandboxing for unrelated scripts. Tests inspect HTML only; they do not fetch or execute external ad scripts.
 
-## Sidebar-ad diagnosis
+## Not verified / remaining
 
-A read-only fetch of the public homepage showed that the rendered `ad-sidebar` iframe was using the `ae82…` unit configured as **728×90**, squeezed into the 320px sidebar column. The homepage source also uses the same 728×90 slot as the top banner. This is a size/slot mismatch; it does not prove whether the Admin's dedicated sidebar field was empty, unsaved, or copied from the top field. Public `/ads.txt` still contains only the placeholder comment, so the live ad-network seller configuration is also not confirmed.
-
-The candidate fix now selects a dedicated sidebar unit only when its declared width fits the 320px column; otherwise it uses a width-compatible `adMiddle` unit (normally 320×50). It never forces the 728×90 top banner into the sidebar. If neither code fits, it shows the existing house-ad fallback. The Admin readiness text reports which source is selected. At viewport widths up to 900px, the existing responsive design stacks the sidebar below the feed rather than keeping it at the side.
-
-## Coverage exercised locally
-
-- Simplified Admin story editor; search before edit controls; inline Admin script syntax; selected-story editing and thumbnail reference removal; article deletion refusal.
-- RSS thumbnail parsing for media tags/enclosures and embedded description/content HTML, including XML entities; video candidates and unsafe/credentialed URLs are rejected. The wire API keeps valid image URLs and a sanitized source-reference URL, while card links stay on News Uddan.
-- Article markup uses the image proxy for a wire thumbnail and has a branded cover when an image is absent or fails. The homepage client script parses. The cover is a designed graphic, **not a replacement news photograph**.
-- `/imgproxy` returned image bytes and the expected MIME type from a local fixture server. The live upstream image hosts were not queried.
-- Sidebar markup tests cover the 320×50 fallback, a dedicated 300×250 side unit, and rejection of a 728×90 side unit in favor of a fitting fallback. These inspect server-rendered markup; they do not execute ad-network JavaScript.
-- Admin thumbnail upload/edit behavior was exercised against temporary storage with the test-only persistent-storage attestation. Production upload remains gated on the operator verifying the actual host disk/mount and setting the explicit flag.
-- Existing story retention, original Hindi source preservation, non-Hindi publish refusal when no translator is ready, and stale legacy translation removal.
-- Default/custom/intentional-blank settings behavior; successful Admin settings save; blocked settings writes leave the old file and in-memory values intact, surface an Admin error, mark readiness unsafe, and refuse a full manual backup.
-- Ad readiness reports configured placement/seller-record state without claiming delivery verification. The default `/ads.txt` record is emitted and tested. A sample AdSense unit is rendered directly in page markup; Adsterra `atOptions` snippets remain isolated per slot in sandboxed iframes. No external ad script was fetched or executed.
-- Atomic private snapshots and recovery; unrecoverable malformed news file protection.
-- Private-GitHub eligibility/path checks and `private: true` verification. Concurrent verification requests coalesce only for the same repository; another repository gets a separate check.
-- Telegram private-chat/allowlist/sender restrictions, explicit `/publish` behavior, idempotency under duplicate/concurrent delivery, disabled webhook behavior, and private draft persistence across gateway restart.
-- Media default-off behavior, isolated quota measurement/cleanup, and video prerequisite gates.
-
-## Not verified / still gated
-
-- No production or staging deployment, live settings edit, live article edit, GitHub write, manual live backup/restore, Telegram webhook registration, or real Telegram publish/video.
-- No live RSS refresh or visual browser screenshot. Some feeds may provide no thumbnail; in that case the branded News Uddan graphic is shown instead of a real photo. Remote image hosts, hotlink restrictions, and production proxy behavior remain unverified.
-- The live public HTML cannot reveal the Admin's stored private settings. Confirm the right-sized unit is saved under **Sidebar ad**, and confirm the new build is actually deployed before expecting this code fix on the public site.
-- No actual private GitHub repository/API verification in this final test run. GitHub backup remains OFF by default and requires explicit environment flags, a token stored in host secrets, and API confirmation that the target repository is private.
-- Translation provider is still a nonfunctional example template. Non-Hindi stories remain blocked until a real reviewed adapter is configured and tested.
-- Telegram credentials, numeric private-chat allowlist, webhook secret, and network reachability remain unconfigured/unverified.
-- Hosting persistent disk plan/mount/capacity were not verified. Media and on-demand video must remain disabled until the operator verifies storage. FFmpeg, ffprobe, and a Devanagari font were not verified; no MP4 was rendered.
-- AdSense/Adsterra account approval, seller-record ownership, actual ad serving, revenue, and network-policy compliance were not verified. The configured seller record must match the operator's ad-network account; these checks do not indicate that resubmission is necessary.
-
-## Rollout caution
-
-This ZIP is a separate code build, not a data backup or deployment instruction. Review `README-ADMIN-WORKFLOW-HI.md` and `DEPLOY.md`, configure secrets in the host secret store, create a protected staging branch/service, and plan a private data backup/rollback before any production rollout. Do not upload runtime data, `.env`, credentials, private snapshots, media, or user news to a public repository or this ZIP.
+- No local browser/headless browser was available, so browser console/network behavior and visual ad fill were not tested.
+- No live deployment/settings edit occurred. The public site is unchanged by this candidate.
+- Ad account/site approval, authorization of the `bauval.org` script host, actual impressions/fill, AdSense `data-ad-slot` code, seller-record ownership, revenue, and network-policy compliance remain unverified.
+- To display separate creatives in multiple slots, obtain a separate exact provider-generated unit code for each placement. With the available two unit codes, only two distinct units can be rendered per page without reuse.
+- Workspace archive inventory found a 34-entry `/home/user/News-Uddan-Admin-v2.zip` (SHA-256 `271608430e50a043b65a61fe2c7f0b041bd38a073e9bc147194904ec3075ee79`); no earlier 32-file ZIP was present. The existing archive was left untouched. The updated code is packaged separately as `/home/user/News-Uddan-Admin-v2-Ads-Fix-Candidate.zip`.

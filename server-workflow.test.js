@@ -104,10 +104,10 @@ test('Admin authentication and readiness report fail-closed translation plus ver
   assert.equal(body.dataWriteSafe, true);
   assert.equal(body.settingsWriteSafe, true);
   assert.equal(body.telegramConfigured, false);
-  assert.equal(body.ads.placementConfigured, true);
+  assert.equal(body.ads.placementConfigured, false);
   assert.equal(body.ads.sidebarConfigured, false);
-  assert.equal(body.ads.sidebarSource, 'adMiddle');
-  assert.equal(body.ads.sidebarWidth, 320);
+  assert.equal(body.ads.sidebarSource, 'house-empty');
+  assert.equal(body.ads.sidebarWidth, null);
   assert.equal(body.ads.adsTxtConfigured, true);
   assert.equal(body.ads.deliveryVerified, false);
   assert.equal(body.storage.enabled, true);
@@ -148,6 +148,8 @@ test('Wire news keeps available RSS thumbnails, and stories without photos show 
   const noImagePage = await (await fetch(`${baseUrl}/news/own-sentinel`)).text();
   assert.match(noImagePage, /class="story-cover"/);
   const homeHtml = await (await fetch(`${baseUrl}/`)).text();
+  assert.ok(!homeHtml.includes('atOptions ='));
+  assert.ok(!homeHtml.includes('data-ad-slot='));
   const homeScript = [...homeHtml.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1]).find((x) => x.includes('function imgTag'));
   assert.ok(homeScript);
   assert.doesNotThrow(() => new Function(homeScript));
@@ -156,19 +158,28 @@ test('Wire news keeps available RSS thumbnails, and stories without photos show 
   assert.match(homeHtml, /\.hero \.body\{[^}]*z-index:3/);
 });
 
-test('Sidebar uses its dedicated code or the 320x50 fallback, never the 728x90 top banner', async () => {
+test('Provider banner code renders directly in page body and duplicate unit keys run once per page', async () => {
+  const topBanner = '<script>atOptions = {\'key\':\'test-top-728\',\'format\':\'iframe\',\'height\':90,\'width\':728,\'params\':{}};</script><script src="https://ads.example/22/test-top-728"></script>';
+  const mobileBanner = '<script>atOptions = {\'key\':\'test-mobile-320\',\'format\':\'iframe\',\'height\':50,\'width\':320,\'params\':{}};</script><script src="https://ads.example/22/test-mobile-320"></script>';
+  const saved = await adminFetch('/admin/ads', {
+    method:'POST', headers:{'content-type':'application/x-www-form-urlencoded'},
+    body:form({adTop:topBanner,adMiddle:mobileBanner,adBottom:mobileBanner,adsenseHead:'<script>custom-head</script>',adsenseClient:'ca-pub-6420078192014556',tgUser:'UddanAad',tgPhone:'919628735293'}),
+  });
+  assert.equal(saved.status, 302);
+
   const html = await (await fetch(`${baseUrl}/`)).text();
-  const slotStart = html.indexOf('<div class="adbox ad-sidebar"');
-  assert.notEqual(slotStart, -1);
-  const frameStart = html.indexOf('<iframe ', slotStart);
-  assert.notEqual(frameStart, -1);
-  const frameEnd = html.indexOf('</iframe>', frameStart) + '</iframe>'.length;
-  const sidebarFrame = html.slice(frameStart, frameEnd);
-  assert.ok(sidebarFrame.includes('6113e08ddc31971da8db8ff4456347ae'));
-  assert.ok(sidebarFrame.includes('width:min(100%,320px)'));
-  assert.ok(sidebarFrame.includes('height:50px'));
-  assert.ok(!sidebarFrame.includes('ae82a1257fa19f260bb8263cc478dd95'));
+  assert.ok(html.includes(`<div class="adbox ad-top"><div class="lbl">विज्ञापन</div>${topBanner}</div>`));
+  assert.ok(html.includes(`<div class="adbox ad-middle"><div class="lbl">विज्ञापन</div>${mobileBanner}</div>`));
+  assert.equal((html.match(/'key':'test-top-728'/g) || []).length, 1);
+  assert.equal((html.match(/'key':'test-mobile-320'/g) || []).length, 1);
+  assert.ok(html.includes('<div class="adbox ad-sidebar"')); // duplicate slot uses the house fallback
+  assert.ok(!html.includes('iframe srcdoc='));
   assert.match(html, /\.adbox\.ad-sidebar\{[^}]*padding-left:0[^}]*padding-right:0/);
+
+  const article = await (await fetch(`${baseUrl}/news/own-sentinel`)).text();
+  assert.equal((article.match(/'key':'test-top-728'/g) || []).length, 1);
+  assert.equal((article.match(/'key':'test-mobile-320'/g) || []).length, 1);
+  assert.ok(!article.includes('iframe srcdoc='));
 });
 
 test('Telegram webhook is wired but refuses requests until credentials and allowlist are configured', async () => {
@@ -181,7 +192,7 @@ test('Telegram webhook is wired but refuses requests until credentials and allow
   assert.equal((await disabled.json()).error, 'TELEGRAM_NOT_CONFIGURED');
 });
 
-test('Search sits above Edit controls; saved overrides persist and missing ad defaults load', async () => {
+test('Search sits above Edit controls; saved provider code stays in the placement fields', async () => {
   const response = await adminFetch('/admin?edit=own-sentinel');
   assert.equal(response.status, 200);
   const html = await response.text();
@@ -194,12 +205,12 @@ test('Search sits above Edit controls; saved overrides persist and missing ad de
   assert.match(html, /name="adsenseClient" value="ca-pub-6420078192014556"/);
   assert.match(html, /name="tgUser" value="UddanAad"/);
   assert.match(html, /name="tgPhone" value="919628735293"/);
-  assert.ok(html.includes('ae82a1257fa19f260bb8263cc478dd95'));
-  assert.ok(html.includes('6113e08ddc31971da8db8ff4456347ae'));
+  assert.ok(html.includes('test-top-728'));
+  assert.ok(html.includes('test-mobile-320'));
   const articleHtml = await (await fetch(`${baseUrl}/news/own-sentinel`)).text();
   assert.ok(articleHtml.includes('atOptions ='));
-  assert.ok(articleHtml.includes('https://bauval.org/22/ae82a1257fa19f260bb8263cc478dd95'));
-  assert.ok(articleHtml.includes('iframe srcdoc='));
+  assert.ok(articleHtml.includes('https://ads.example/22/test-top-728'));
+  assert.ok(!articleHtml.includes('iframe srcdoc='));
 });
 
 test('Admin settings save persists explicit overrides and intentional blanks', async () => {
@@ -239,8 +250,8 @@ test('Admin settings save persists explicit overrides and intentional blanks', a
   assert.ok(sidebarFrame.includes('width:min(100%,300px)'));
   assert.ok(sidebarFrame.includes('height:250px'));
 
-  const oversizedSidebar = '<script>atOptions = {\'key\':\'wrong-728\',\'format\':\'iframe\',\'height\':90,\'width\':728,\'params\':{}};</script><script src="https://ads.example/top.js"></script>';
-  const fittingMobile = '<script>atOptions = {\'key\':\'fit-320\',\'format\':\'iframe\',\'height\':50,\'width\':320,\'params\':{}};</script><script src="https://ads.example/mobile.js"></script>';
+  const oversizedSidebar = '<script>atOptions = {\'key\':\'wrong-728\',\'format\':\'iframe\',\'height\':90,\'width\':728,\'params\':{}};</script><script src="https://ads.example/22/wrong-728"></script>';
+  const fittingMobile = '<script>atOptions = {\'key\':\'fit-320\',\'format\':\'iframe\',\'height\':50,\'width\':320,\'params\':{}};</script><script src="https://ads.example/22/fit-320"></script>';
   const oversizedSave = await adminFetch('/admin/ads', {
     method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: form({ adSidebar: oversizedSidebar, adMiddle: fittingMobile }),
@@ -248,15 +259,29 @@ test('Admin settings save persists explicit overrides and intentional blanks', a
   assert.equal(oversizedSave.headers.get('location'), '/admin?ok=1');
   const homeAfterOversizedSave = await (await fetch(`${baseUrl}/`)).text();
   const oversizedSlotStart = homeAfterOversizedSave.indexOf('<div class="adbox ad-sidebar"');
-  const oversizedFrameStart = homeAfterOversizedSave.indexOf('<iframe ', oversizedSlotStart);
-  const oversizedFrameEnd = homeAfterOversizedSave.indexOf('</iframe>', oversizedFrameStart) + '</iframe>'.length;
-  const selectedFrame = homeAfterOversizedSave.slice(oversizedFrameStart, oversizedFrameEnd);
-  assert.ok(selectedFrame.includes('fit-320'));
-  assert.ok(!selectedFrame.includes('wrong-728'));
+  const firstWidgetStart = homeAfterOversizedSave.indexOf('<div class="widget">', oversizedSlotStart);
+  const sidebarMarkup = homeAfterOversizedSave.slice(oversizedSlotStart, firstWidgetStart);
+  const middleSlotStart = homeAfterOversizedSave.indexOf('<div class="adbox ad-middle"');
+  assert.notEqual(oversizedSlotStart, -1);
+  assert.notEqual(middleSlotStart, -1);
+  assert.ok(!sidebarMarkup.includes('fit-320'));
+  assert.ok(!sidebarMarkup.includes('wrong-728'));
+  assert.equal((homeAfterOversizedSave.match(/'key':'fit-320'/g) || []).length, 1);
+  assert.ok(homeAfterOversizedSave.indexOf("'key':'fit-320'") > middleSlotStart);
   const readiness = await (await adminFetch('/api/admin/readiness')).json();
   assert.equal(readiness.ads.sidebarConfigured, false);
   assert.equal(readiness.ads.sidebarCodeProvided, true);
   assert.equal(readiness.ads.sidebarSource, 'adMiddle-after-oversize');
+
+  const loaderOnly = '<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-test" crossorigin="anonymous"></script>';
+  const loaderSave = await adminFetch('/admin/ads', {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: form({ adsenseHead: '', adTop: loaderOnly, adMiddle: '', adBottom: '', adInArticle: '', adSidebar: '' }),
+  });
+  assert.equal(loaderSave.headers.get('location'), '/admin?ok=1');
+  const loaderOnlyArticle = await (await fetch(`${baseUrl}/news/own-sentinel`)).text();
+  assert.ok(!loaderOnlyArticle.includes('adsbygoogle.js?client=ca-pub-test'));
+  assert.ok(!loaderOnlyArticle.includes('data-ad-slot='));
 });
 
 test('Hindi story creation appends without losing older news; non-Hindi story blocks if translation is not configured', async () => {

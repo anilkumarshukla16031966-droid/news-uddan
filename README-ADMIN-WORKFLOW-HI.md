@@ -85,15 +85,16 @@ Drafts `DATA_DIR/telegram-drafts.json` में private mode-0600 storage त�
 
 Missing settings के लिए defaults:
 
-- AdSense publisher: `ca-pub-6420078192014556`
+- AdSense publisher ID: `ca-pub-6420078192014556`; loader अपने-आप manual display unit नहीं बनाता (Auto ads account में अलग से configure होते हैं)।
 - Default AdSense `ads.txt`: `google.com, pub-6420078192014556, DIRECT, f08c47fec0942fa0` — इसे अपने account dashboard से match करें।
-- Adsterra 728×90: key `ae82a1257fa19f260bb8263cc478dd95`, script URL `https://bauval.org/22/ae82a1257fa19f260bb8263cc478dd95`
-- Adsterra 320×50: key `6113e08ddc31971da8db8ff4456347ae`, script URL `https://bauval.org/22/6113e08ddc31971da8db8ff4456347ae`
-- Telegram contact username `UddanAad`, number `919628735293`
+- कोई Adsterra banner snippet/key/URL default से synthesize नहीं होता। 728×90, 320×50 या अन्य unit के लिए publisher dashboard का **पूरा, exact Get Code snippet** लें; केवल key से script URL न बनाएं।
+- Telegram contact username `UddanAad`, number `919628735293`.
 
-Sidebar के लिए dedicated 250×250/300×250 unit देना बेहतर है। अगर वह blank हो या declared width 320px से ज्यादा हो, तो compatible `adMiddle` (default 320×50) fallback होगा; 728×90 `adTop` banner side column में squeeze नहीं होगा। Mobile width पर sidebar feed के नीचे stack होता है।
+AdSense placement code में `<ins class="adsbygoogle">`, `data-ad-client`, `data-ad-slot` और `adsbygoogle.push(...)` सहित पूरा unit snippet दें। `adsense.js` loader अकेला manual placement नहीं बनाता; Auto ads अलग account setting है। Complete AdSense units और structurally valid `atOptions` banner snippets HTTPS source सहित page-body slot में सीधे render होते हैं; बाकी arbitrary scripts sandboxed रहते हैं. `atOptions` की पहचान केवल snippet structure है—यह account approval, provider authenticity या actual fill की पुष्टि नहीं करती। केवल अपने approved dashboard से मिला trusted code paste करें; उसका external JavaScript public page पर execute होगा.
 
-Saved custom values win; intentional blank values stay blank. AdSense units page में सीधे render होते हैं—उन्हें दूसरे page के iframe में रखने से बचाया गया है। Adsterra के `atOptions` snippets और अन्य arbitrary scripts per-slot sandboxed iframe में रहते हैं, ताकि slots अलग रहें। इससे code placement सही होता है, पर account approval/serving की गारंटी नहीं। केवल अपने provider से मिला trusted ad code डालें; AdSense unit code public page पर execute होगा। QA में किसी external ad script को fetch या execute नहीं किया गया। `ads.txt` के लिए AdSense default record दिया है; अपना exact seller record account dashboard से verify करें; Adsterra/अन्य network entries अलग हो सकती हैं। Ad serving, revenue या network-policy compliance verify नहीं हुई है।
+हर recognized `atOptions.key` / AdSense `data-ad-slot` को एक page पर **एक ही बार** render किया जाता है। एक unit code को bottom/middle/sidebar समेत कई fields में copy करने पर बाकी duplicate fields house-ad fallback दिखाते हैं; हर अलग placement के लिए provider से अलग generated code चाहिए। Sidebar के लिए dedicated fit-size unit बेहतर है; 320×50 middle fallback के रूप में चल सकता है, 728×90 को narrow sidebar में force नहीं किया जाता। Phone पर sidebar feed के नीचे stack होता है.
+
+Live homepage में पहले से दिखे `https://bauval.org/22/<key>` script host की provider-authorization इस QA में verify नहीं हुई। इसे official/valid न मानें जब तक provider dashboard/support से पुष्टि न हो; snippet को खुद से न बनाएं। Saved custom settings फिर भी सुरक्षित रखी जाती हैं; defaults blank हैं। QA में किसी external ad script को fetch या execute नहीं किया गया। `ads.txt` seller record, approval, ad serving, revenue और network-policy compliance verify नहीं हुई है.
 
 ## Private GitHub backup
 

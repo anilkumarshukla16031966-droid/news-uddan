@@ -2060,10 +2060,10 @@ let feedStats = [];
 const DEFAULT_ADSENSE_CLIENT = 'ca-pub-6420078192014556';
 const DEFAULT_ADSENSE_HEAD = `<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${DEFAULT_ADSENSE_CLIENT}" crossorigin="anonymous"></script>`;
 const DEFAULT_ADS_TXT = `google.com, ${DEFAULT_ADSENSE_CLIENT.replace(/^ca-/, '')}, DIRECT, f08c47fec0942fa0`;
-const ADSTERAA_TOP_KEY = 'ae82a1257fa19f260bb8263cc478dd95';
-const ADSTERAA_MOBILE_KEY = '6113e08ddc31971da8db8ff4456347ae';
-const DEFAULT_AD_TOP = `<script>atOptions = {'key':'${ADSTERAA_TOP_KEY}','format':'iframe','height':90,'width':728,'params':{}};</script><script data-cfasync="false" src="https://bauval.org/22/${ADSTERAA_TOP_KEY}"></script>`;
-const DEFAULT_AD_MOBILE = `<script>atOptions = {'key':'${ADSTERAA_MOBILE_KEY}','format':'iframe','height':50,'width':320,'params':{}};</script><script data-cfasync="false" src="https://bauval.org/22/${ADSTERAA_MOBILE_KEY}"></script>`;
+// Ad-network unit snippets must be copied verbatim from the approved provider dashboard.
+// A publisher/zone key alone is not enough to synthesize or verify a working ad unit.
+const DEFAULT_AD_TOP = '';
+const DEFAULT_AD_MOBILE = '';
 
 let settings = {
   adsenseHead: DEFAULT_ADSENSE_HEAD, adTop: DEFAULT_AD_TOP, adInArticle: '', adSidebar: '',
@@ -2421,9 +2421,9 @@ function houseAdHtml() {
 }
 
 // ---------------------------------------------------------------------------
-// Ad rendering. Google AdSense units must be placed in the page itself, not
-// inside another page's iframe. AdSense tags are emitted directly; Adsterra's
-// atOptions snippets and other arbitrary scripts remain isolated per slot.
+// Ad rendering. Provider-generated banner code belongs in the page body.
+// Complete AdSense units and structurally valid atOptions banner snippets run
+// directly; other arbitrary scripts stay sandboxed. A unit key runs once/page.
 // ---------------------------------------------------------------------------
 function adCodeDimension(code, key) {
   const text = String(code || '');
@@ -2432,6 +2432,37 @@ function adCodeDimension(code, key) {
     : /(?:["']height["']\s*:\s*|(?:^|[^\w])height\s*[:=]\s*)["']?(\d{2,4})/i;
   const match = text.match(pattern);
   return match ? Number(match[1]) : 0;
+}
+
+function adConfiguredCode(kind) {
+  if (kind === 'top') return String(settings.adTop || '').trim();
+  if (kind === 'top2') return String(settings.adTop2 || '').trim();
+  if (kind === 'inArticle') return String(settings.adInArticle || '').trim();
+  if (kind === 'sidebar') return sidebarAdChoice().code;
+  if (kind === 'bottom') return String(settings.adBottom || '').trim();
+  if (kind === 'middle') {
+    const code = String(settings.adMiddle || '').trim();
+    const width = adCodeDimension(code, 'width');
+    return code && (!width || width <= 320) ? code : '';
+  }
+  return '';
+}
+
+function adCodeForSlot(kind) {
+  const configured = adConfiguredCode(kind);
+  if (configured) return configured;
+  if (kind === 'top') return String(settings.adMiddle || '').trim();
+  if (kind === 'top2') return String(settings.adMiddle || settings.adTop || '').trim();
+  if (kind === 'inArticle') return String(settings.adMiddle || settings.adTop || '').trim();
+  if (kind === 'bottom') return String(settings.adMiddle || settings.adTop || '').trim();
+  if (kind === 'middle') {
+    const candidates = [String(settings.adBottom || '').trim()];
+    return candidates.find((code) => {
+      const width = adCodeDimension(code, 'width');
+      return code && (!width || width <= 320);
+    }) || '';
+  }
+  return '';
 }
 
 function sidebarAdChoice() {
@@ -2448,10 +2479,76 @@ function sidebarAdChoice() {
   return { code: '', source: (dedicated || fallback) ? 'house-too-wide' : 'house-empty', width: 0 };
 }
 
+function atOptionsBannerDetails(code) {
+  const raw = String(code || '').trim();
+  const options = (raw.match(/\batOptions\s*=\s*\{([\s\S]*?)\}/i) || [])[1];
+  if (!options) return null;
+  const key = (options.match(/["']key["']\s*:\s*["']([^"']{1,128})["']/i) || [])[1] || '';
+  const format = (options.match(/["']format["']\s*:\s*["']([^"']+)["']/i) || [])[1] || '';
+  const width = adCodeDimension(options, 'width');
+  const height = adCodeDimension(options, 'height');
+  let sourceContainsKey = false;
+  if (key) {
+    for (const match of raw.matchAll(/<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>/gi)) {
+      try {
+        const url = new URL(match[1], SITE_URL);
+        if (url.protocol === 'https:' && !url.username && !url.password
+          && url.pathname.toLowerCase().includes(key.toLowerCase())) {
+          sourceContainsKey = true;
+          break;
+        }
+      } catch {}
+    }
+  }
+  return { key, format, width, height, sourceContainsKey };
+}
+
+function isAtOptionsBannerSnippet(code) {
+  const details = atOptionsBannerDetails(code);
+  return !!(details && details.key && details.format.toLowerCase() === 'iframe'
+    && details.width >= 50 && details.width <= 1200
+    && details.height >= 40 && details.height <= 600
+    && details.sourceContainsKey);
+}
+
+function isAdSenseUnitCode(code) {
+  const raw = String(code || '');
+  const hasUnitElement = /<ins\b[^>]*\bclass\s*=\s*["'][^"']*\badsbygoogle\b[^"']*["']/i.test(raw);
+  const hasClient = /\bdata-ad-client\s*=\s*["'][^"']+["']/i.test(raw);
+  const hasSlot = /\bdata-ad-slot\s*=\s*["'][^"']+["']/i.test(raw);
+  const hasPush = /\badsbygoogle\s*\.\s*push\s*\(/i.test(raw)
+    || /\badsbygoogle\s*=\s*window\s*\.\s*adsbygoogle[\s\S]{0,160}?\.\s*push\s*\(/i.test(raw);
+  return hasUnitElement && hasClient && hasSlot && hasPush;
+}
+
+function adCodeIdentity(code) {
+  const raw = String(code || '').trim();
+  if (!raw) return '';
+  const details = atOptionsBannerDetails(raw);
+  if (details && details.key) return 'atoptions:' + details.key.trim().toLowerCase();
+  if (isAdSenseUnitCode(raw)) {
+    const adsenseSlot = (raw.match(/data-ad-slot\s*=\s*["']([^"']+)["']/i) || [])[1];
+    if (adsenseSlot) return 'adsense-slot:' + adsenseSlot.trim();
+  }
+  return '';
+}
+
+function createAdRenderContext(priority) {
+  const ownerByIdentity = new Map();
+  for (const kind of priority || []) {
+    const identity = adCodeIdentity(adConfiguredCode(kind));
+    if (identity && !ownerByIdentity.has(identity)) ownerByIdentity.set(identity, kind);
+  }
+  return { ownerByIdentity, rendered: new Set() };
+}
+
 function wrapAdCode(code) {
   const raw = String(code || '').trim();
   if (!raw) return '';
-  if (/adsbygoogle|adsense\.js/i.test(raw)) return raw;
+  // Provider-generated banner tags must execute in their page-body slot. The
+  // AdSense loader alone is not a unit; only a complete data-ad-slot snippet
+  // bypasses the sandbox. Other arbitrary script blocks remain isolated.
+  if (isAdSenseUnitCode(raw) || isAtOptionsBannerSnippet(raw)) return raw;
   if (/<script\b/i.test(raw)) {
     const doc = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
       + '<style>html,body{margin:0;padding:0;overflow:hidden;background:transparent}</style></head><body>'
@@ -2463,34 +2560,32 @@ function wrapAdCode(code) {
   return raw;
 }
 
-function adSlot(kind) {
-  // kind: top | top2 | inArticle | sidebar | bottom
-  let code = '';
-  if (kind === 'top') code = settings.adTop || settings.adMiddle || '';
-  else if (kind === 'top2') code = settings.adTop2 || settings.adMiddle || settings.adTop || '';
-  else if (kind === 'inArticle') code = settings.adInArticle || settings.adMiddle || settings.adTop || '';
-  // Never squeeze an oversized unit into the narrow sidebar.
-  else if (kind === 'sidebar') code = sidebarAdChoice().code;
-  else if (kind === 'bottom') code = settings.adBottom || settings.adMiddle || settings.adTop || '';
-  else if (kind === 'middle') code = settings.adMiddle || settings.adBottom || settings.adTop || '';
+function adSlot(kind, code) {
   const inner = code && code.trim() ? wrapAdCode(code) : houseAdHtml();
-  const tall = (kind === 'sidebar') ? ' style="min-height:250px"' : '';
+  const height = adCodeDimension(code, 'height');
+  const tall = (kind === 'sidebar' && (!height || height >= 250)) ? ' style="min-height:250px"' : '';
   return `<div class="adbox ad-${kind}"${tall}><div class="lbl">विज्ञापन</div>${inner}</div>`;
 }
 
-// 💰 PAISA SLOT — jab tak aap apna Adsterra/AdSense code na daalo tab tak
-// apna hi "sponsor" banner dikhta hai. Code daalte hi khud badal jayega.
-function moneySlot(kind) {
-  let code = '';
-  if (kind === 'top') code = settings.adTop || settings.adMiddle || '';
-  else if (kind === 'top2') code = settings.adTop2 || settings.adMiddle || settings.adTop || '';
-  else if (kind === 'inArticle') code = settings.adInArticle || settings.adMiddle || settings.adTop || '';
-  else if (kind === 'sidebar') code = sidebarAdChoice().code;
-  else if (kind === 'bottom') code = settings.adBottom || settings.adMiddle || settings.adTop || '';
-  else if (kind === 'middle') code = settings.adMiddle || settings.adBottom || settings.adTop || '';
-  if (code && code.trim()) return adSlot(kind);  // adSlot khud wrapAdCode karta hai
+function houseMoneySlot(kind) {
   const sponsor = settings.houseAd && settings.houseAd.trim() ? settings.houseAd + contactBlock() : houseAdHtml();
   return `<div class="adbox ad-${kind}"><div class="lbl">विज्ञापन</div>${sponsor}</div>`;
+}
+
+function moneySlot(kind, context) {
+  let code = adCodeForSlot(kind);
+  const looksLikeAdSense = /adsbygoogle|adsense\.js/i.test(code || '');
+  if (looksLikeAdSense && !isAdSenseUnitCode(code)) code = '';
+  if (!code) return houseMoneySlot(kind);
+  const identity = adCodeIdentity(code);
+  if (context && identity) {
+    const owner = context.ownerByIdentity.get(identity);
+    if (owner && owner !== kind) return houseMoneySlot(kind);
+    if (context.rendered.has(identity)) return houseMoneySlot(kind);
+    if (!owner) context.ownerByIdentity.set(identity, kind);
+    context.rendered.add(identity);
+  }
+  return adSlot(kind, code);
 }
 
 const EMPTY_IMG_GRADIENTS = null; // frontend handles gradients
@@ -2862,7 +2957,7 @@ function renderArticleVideo(a, posterUrl) {
   }
   return embed ? `<div class="video-frame"><iframe src="${esc(embed)}" title="News Uddan video" loading="lazy" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe></div>` : '';
 }
-function paragraphs(text, withAd = false) {
+function paragraphs(text, withAd = false, adRenderContext) {
   const list = String(text)
     .split(/\n{2,}/)
     .map((p) => p.trim())
@@ -2870,14 +2965,15 @@ function paragraphs(text, withAd = false) {
   const out = [];
   list.forEach((p, i) => {
     out.push(`<p>${esc(p).replace(/\n/g, '<br>')}</p>`);
-    // lambi khabar me 3rd aur 7th paragraph ke baad apne aap ad (AdSense policy safe)
-    if (withAd && (i === 2 || i === 7 || i === 13) && list.length > 6) out.push(moneySlot('inArticle'));
+    // A provider zone is emitted at most once in a page render context.
+    if (withAd && (i === 2 || i === 7 || i === 13) && list.length > 6) out.push(moneySlot('inArticle', adRenderContext));
   });
   return out.join('');
 }
 
 function articlePage(a) {
   a = sanitizeArticle(a);
+  const adRenderContext = createAdRenderContext(['top', 'inArticle', 'bottom']);
   const url = `${SITE_URL}/news/${encodeURIComponent(a.id)}`;
   // RSS khabren = duplicate content -> noindex. Sirf apni khabren index hongi.
   const robotsMeta = a.own ? 'index,follow' : 'noindex,follow';
@@ -2983,22 +3079,22 @@ ${settings.adsenseClient ? `<meta name="google-adsense-account" content="${esc(s
   <a href="/" class="back">← होम</a>
 </div></header>
 <main><div class="wrap">
-  ${moneySlot('top')}
+  ${moneySlot('top', adRenderContext)}
   <article class="card">
     <div class="hero">${articleThumbnailFallback(a)}${a.image ? `<img src="${esc(publicImageUrl(a.image))}" alt="${esc(a.title)}" onerror="this.style.display='none'">` : ''}</div>
     <div class="body">
       <span class="pill${a.own ? ' own' : ''}">${a.own ? 'आपकी खबर' : esc(categoryLabels(a) || CATEGORIES[a.category]?.label || 'खबर')}</span>
       <h1 id="articleHeadline">${esc(a.title)}</h1>
       <div class="meta">रिपोर्ट: <b>${esc(byline)}</b>${locationLabel ? ` · ${esc(locationLabel)}` : ''} · ${new Date(a.ts).toLocaleString('hi-IN', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' })}${a.sourceUrl ? `<br><a href="${esc(a.sourceUrl)}" target="_blank" rel="noopener nofollow">स्रोत / संदर्भ लिंक ↗</a>` : ''}</div>
-      ${moneySlot('inArticle')}
+      ${moneySlot('inArticle', adRenderContext)}
       ${videoHtml}
       ${languages.length > 1 ? `<div class="language-switch" role="tablist" aria-label="भाषा चुनें">${languages.map((l, i) => `<button type="button" class="${i === 0 ? 'active' : ''}" data-lang-button="${l.id}" data-title="${esc(l.title)}" data-html-lang="${l.htmlLang}" role="tab" aria-selected="${i === 0 ? 'true' : 'false'}">${l.label}</button>`).join('')}</div>` : ''}
-      <div class="desc" id="articleText">${languages.map((l, i) => `<div class="language-pane" data-lang-pane="${l.id}"${i ? ' hidden' : ''}>${paragraphs(l.desc, languages.length === 1)}</div>`).join('')}</div>
+      <div class="desc" id="articleText">${languages.map((l, i) => `<div class="language-pane" data-lang-pane="${l.id}"${i ? ' hidden' : ''}>${paragraphs(l.desc, languages.length === 1, adRenderContext)}</div>`).join('')}</div>
       <div class="share">
         <a class="sbtn tg" target="_blank" rel="noopener" href="https://t.me/share/url?url=${shareUrl}&text=${shareText}">Telegram</a>
         <button class="sbtn cp" onclick="navigator.clipboard.writeText('${esc(url)}').then(()=>{this.textContent='✅ कॉपी हो गया'})">🔗 लिंक कॉपी</button>
       </div>
-      <div style="margin:18px 0 6px">${moneySlot('bottom')}</div>
+      <div style="margin:18px 0 6px">${moneySlot('bottom', adRenderContext)}</div>
       <a class="cta" href="/">📰 और खबरें पढ़ें — News Uddan</a>
       ${a.own
         ? `<p class="src">यह सामग्री <b>${esc(SITE_NAME)}</b> पर प्रकाशित है। रिपोर्टिंग बायलाइन ऊपर दी गई है।</p>`
@@ -3364,8 +3460,8 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
     </div>
     <div style="margin-top:12px;padding:11px 13px;background:#fff8e6;border:1px solid #ffe0a3;border-radius:10px;font-size:13px;color:#7a5200;line-height:1.7">
       <b>विज्ञापन लगाने के चरण:</b> 1) चुने हुए network में site/account approval और policy status देखें →
-      2) सही ad-unit/placement का पूरा code provider dashboard से copy करें →
-      3) नीचे सही slot में paste करके सेव करें। Code saved दिखना, ad serving की पुष्टि नहीं है; approval, valid unit, ads.txt और browser/ad-block settings अलग से जाँचें।
+      2) approved dashboard से पूरा generated unit code ज्यों-का-त्यों copy करें; केवल key/Publisher ID से URL या snippet न बनाएं →
+      3) सही slot में paste करके सेव करें। AdSense loader अकेला ad unit नहीं है; हर AdSense unit में <code>data-ad-slot</code> चाहिए। Adsterra banner code एक placement प्रति page के लिए होता है—अलग slots के लिए अलग generated codes लें। Code saved दिखना, ad serving की पुष्टि नहीं है; approval, valid unit और browser/ad-block settings अलग से जाँचें।
     </div>
   </div>
 
@@ -3374,20 +3470,22 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
     <form method="POST" action="/admin/ads">
       <div class="f"><label>&lt;head&gt; में जाने वाला code (AdSense loader / verification)</label>
         <textarea name="adsenseHead" placeholder="&lt;script async src=&quot;...adsbygoogle.js?client=ca-pub-XXXX&quot; crossorigin=&quot;anonymous&quot;&gt;&lt;/script&gt;">${esc(settings.adsenseHead || '')}</textarea>
-        <div class="hint">यह script अकेले ad-unit नहीं बनाती। AdSense दिखाने के लिए provider का पूरा ad unit (data-ad-slot सहित) नीचे placement में दें।</div></div>
+        <div class="hint">यह loader अपने-आप manual placement unit नहीं बनाता। Manual display slot के लिए पूरा ad unit (data-ad-slot सहित) नीचे दें; Auto ads account में अलग से enabled/approved होने चाहिए।</div></div>
       <div class="f"><label>ऊपर का banner (home page)</label>
         <textarea name="adTop" placeholder="&lt;div&gt;...&lt;/div&gt;">${esc(settings.adTop || '')}</textarea>
-        <div class="hint">यहाँ <b>728×90</b> वाला पूरा code paste करें — home और खबर, दोनों के ऊपर दिखेगा।</div></div>
-      <div class="f"><label>📱 नीचे का banner (320×50) — Adsterra ka code</label>
-        <textarea name="adMiddle" placeholder="&lt;script&gt;atOptions...&lt;/script&gt;">${esc(settings.adMiddle || '')}</textarea>
-        <div class="hint">अगर खाली छोड़ा तो ऊपर वाला (728×90) वाला code यहाँ भी दिखेगा।</div></div>
+        <div class="hint">यहाँ provider dashboard से मिला <b>पूरा 728×90 unit code</b> paste करें — home और खबर, दोनों के ऊपर दिखेगा। Key से script URL खुद न बनाएं।</div></div>
+      <div class="f"><label>📱 Middle banner (320×50) — पूरा provider code</label>
+        <textarea name="adMiddle" placeholder="provider dashboard se poora generated code paste karein">${esc(settings.adMiddle || '')}</textarea>
+        <div class="hint">एक banner-unit key प्रति page एक ही slot में चलेगी। यही code bottom/sidebar में भी हो तो duplicate suppress होगा; अलग slot पर ad चाहिए तो provider से अलग unit code लें। 320×50 चौड़ा mobile banner है, tall sidebar unit नहीं।</div></div>
       <div class="f"><label>खबर के अंदर का ad</label>
-        <textarea name="adInArticle" placeholder="&lt;div&gt;...&lt;/div&gt;">${esc(settings.adInArticle || '')}</textarea></div>
+        <textarea name="adInArticle" placeholder="provider dashboard se poora generated code paste karein">${esc(settings.adInArticle || '')}</textarea>
+        <div class="hint">अलग in-article placement के लिए अपना अलग generated unit code दें; एक ही key page पर दो बार नहीं चलाई जाएगी।</div></div>
       <div class="f"><label>Sidebar ad (250×250 / 300×250 — dedicated unit)</label>
         <textarea name="adSidebar" placeholder="provider ka complete sidebar unit code">${esc(settings.adSidebar || '')}</textarea>
-        <div class="hint">Side slot pehle yahi dedicated code use karega. Code blank ho ya declared width 320px se zyada ho to compatible adMiddle fallback (default 320×50) चलेगा; 728×90 top banner ko narrow sidebar me force nahi karenge. Phone (≤900px) par sidebar feed ke neeche aata hai, side me nahi.</div></div>
-      <div class="f"><label>नीचे का banner (home + khabar ke neeche)</label>
-        <textarea name="adBottom" placeholder="&lt;div&gt;...&lt;/div&gt;">${esc(settings.adBottom || '')}</textarea></div>
+        <div class="hint">यहाँ dedicated, fit-size unit दें। खाली/320px से चौड़ा होने पर compatible adMiddle fallback चुना जाएगा; वही key middle slot पर पहले से इस्तेमाल हो तो sidebar में दोबारा नहीं चलेगी। 728×90 top banner को narrow sidebar में force नहीं करेंगे। Phone (≤900px) पर sidebar feed के नीचे stack होता है।</div></div>
+      <div class="f"><label>नीचे का banner (home + खबर के नीचे)</label>
+        <textarea name="adBottom" placeholder="provider dashboard se poora generated code paste karein">${esc(settings.adBottom || '')}</textarea>
+        <div class="hint">Bottom को अलग ad के रूप में दिखाने के लिए अलग provider unit code दें; same key को middle/top/sidebar में repeat नहीं किया जाएगा।</div></div>
       <div class="f"><label>AdSense Publisher ID (optional — account meta tag)</label>
         <input name="adsenseClient" value="${esc(settings.adsenseClient || '')}" placeholder="ca-pub-1234567890123456">
         <div class="hint">Publisher ID डालने से अपने-आप banner नहीं बनता; placement slot के लिए पूरा generated ad unit code चाहिए।</div></div>
@@ -4328,6 +4426,7 @@ const server = http.createServer(async (req, res) => {
 // Home page HTML (function — settings.ads inject karne ke liye)
 // ---------------------------------------------------------------------------
 function PAGE_HTML() {
+  const adRenderContext = createAdRenderContext(['top', 'middle', 'bottom', 'top2', 'sidebar']);
   return `<!DOCTYPE html>
 <html lang="hi">
 <head>
@@ -4522,7 +4621,7 @@ ${settings.adsenseHead || ''}
 <div class="breaking" id="breakingBadge">⚡ नई खबरें आई हैं — देखें</div>
 
 <main><div class="wrap">
-  ${moneySlot('top')}
+  ${moneySlot('top', adRenderContext)}
   <div id="heroArea">
     <div class="grid-2">
       <div class="skeleton" style="height:330px"></div>
@@ -4547,12 +4646,12 @@ ${settings.adsenseHead || ''}
   <div class="grid-2">
     <div>
       <div class="cards" id="cards"></div>
-      <div id="adBottomHome">${moneySlot('bottom')}</div>
-      <div style="margin:18px 0 6px">${moneySlot('top2')}</div>
+      <div id="adBottomHome">${moneySlot('bottom', adRenderContext)}</div>
+      <div style="margin:18px 0 6px">${moneySlot('top2', adRenderContext)}</div>
       <div class="center" id="loadArea"><button class="btn" id="loadMore">और खबरें लोड करें</button></div>
     </div>
     <aside>
-      ${moneySlot('sidebar')}
+      ${moneySlot('sidebar', adRenderContext)}
       <div class="widget">
         <h4><span class="bar"></span>🔥 आज के टॉप टॉपिक</h4>
         <div class="src-list" id="srcList"><span class="muted">लोड हो रहा है…</span></div>
@@ -4561,7 +4660,7 @@ ${settings.adsenseHead || ''}
         <h4><span class="bar"></span>स्टेटस</h4>
         <div class="muted" id="statLine">—</div>
       </div>
-      ${moneySlot('middle')}
+      ${moneySlot('middle', adRenderContext)}
     </aside>
   </div>
 </div></main>
