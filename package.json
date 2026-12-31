@@ -1,5 +1,5 @@
 {
-  "name": "news-uddan-admin-workflow-v3",
+  "name": "news-uddan-rss-restore-17-feeds",
   "version": "3.0.0",
   "description": "News Uddan — isolated Admin workflow copy with optional category/state and private data safeguards (zero dependencies).",
   "main": "server.js",
