@@ -28,7 +28,7 @@ const LANGUAGE_META = Object.freeze({
 
 const ALLOWED_CATEGORIES = new Set([
   'trending', 'top', 'lucknow', 'amethi', 'rajya', 'krishi', 'desh', 'duniya',
-  'business', 'khel', 'manoranjan', 'tech',
+  'business', 'khel', 'manoranjan', 'tech', 'sehat',
 ]);
 
 function cleanSlug(value) {

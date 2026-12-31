@@ -19,12 +19,34 @@ const originalStory = {
   image: null, translations: { en:{title:'Legacy translation',desc:'Old translated text'}, aw:{title:'पुरानी अवधी',desc:'पुराना अनुवाद'} }, originalLanguage: 'hi', readerLanguages: ['hi','en','aw'],
   byline: 'News Uddan Team', source: 'News Uddan', ts: 1700000000000, own: true,
 };
-fs.writeFileSync(path.join(dataDir, 'own-news.json'), JSON.stringify({ items: [originalStory] }));
+const expiredAutoAt = Date.now() - 8 * 24 * 60 * 60 * 1000;
+const expiredAutoStory = { id: 'own-auto-expired-fixture', title: 'EXPIRED_AUTOMATIC_BODY', desc: 'REMOVE AFTER SEVEN DAYS', ts: expiredAutoAt, auto: true, autoRss: true, autoPublishedAt: expiredAutoAt };
+const editedAutoStory = { id: 'own-auto-edited-fixture', title: 'MANUALLY_EDITED_AUTO_BODY', desc: 'KEEP MANUALLY EDITED STORY', ts: expiredAutoAt, auto: true, autoRss: true, autoPublishedAt: expiredAutoAt, manuallyEdited: true };
+const privateBackupDir = path.join(dataDir, '.private-backups');
+fs.mkdirSync(privateBackupDir, { recursive: true });
+fs.writeFileSync(path.join(dataDir, 'own-news.json'), JSON.stringify({ items: [originalStory, expiredAutoStory, editedAutoStory] }));
+fs.writeFileSync(path.join(privateBackupDir, 'own-news.test-snapshot.json'), JSON.stringify({ items: [originalStory, expiredAutoStory, editedAutoStory] }), { mode: 0o600 });
 fs.writeFileSync(path.join(dataDir, 'settings.json'), JSON.stringify({
   adsenseHead: '<script>custom-head</script>', autoNews: '1',
 }));
 fs.writeFileSync(path.join(dataDir, 'analytics.json'), JSON.stringify({ totalViews: 7, days: {}, since: 1700000000000 }));
 const rssFixtureTime = Date.now() - 60_000;
+const rssVolumeFixtures = Array.from({ length: 65 }, (_, index) => ({
+  id: `rss-volume-${index + 1}`,
+  title: `देश की खबर संख्या ${index + 1} में नया फैसला`,
+  desc: `RSS परीक्षण शीर्षक संख्या ${index + 1} का छोटा विवरण।`,
+  link: `https://example.test/news/item-${index + 1}`,
+  image: null, source: 'Hindi National Feed', category: 'top',
+  ts: rssFixtureTime - 10 * 60_000 - index * 60_000, own: false,
+}));
+const olderBusinessRssFixture = {
+  id: 'rss-business-after-global-volume-fixture',
+  title: 'निवेशकों के लिए नया नियम जारी हुआ',
+  desc: 'यह बिजनेस feed का अलग, मूल विवरण है।',
+  link: 'https://business.example/news/rules', image: null,
+  source: 'Example Business RSS', category: 'business',
+  ts: rssFixtureTime - 2 * 60 * 60_000, own: false,
+};
 fs.writeFileSync(path.join(dataDir, 'articles.json'), JSON.stringify({
   lastUpdated: rssFixtureTime,
   articles: [{
@@ -32,6 +54,14 @@ fs.writeFileSync(path.join(dataDir, 'articles.json'), JSON.stringify({
     desc: 'नगर में सड़क निर्माण की परियोजना शुरू हुई।', link: 'https://source.example/news/road-project',
     image: 'https://images.example/test/road-project.jpg', source: 'Example Hindi Feed',
     category: 'lucknow', ts: rssFixtureTime, own: false,
+  }, {
+    id: 'rss-thumbnail-duplicate-fixture', title: 'लखनऊ में नई सड़क परियोजना शुरू',
+    desc: 'दूसरे feed ने वही headline दी।', link: 'https://duplicate.example/news/road-project', image: null,
+    source: 'Duplicate Hindi Feed', category: 'top', ts: rssFixtureTime - 60_000, own: false,
+  }, ...rssVolumeFixtures, olderBusinessRssFixture, {
+    id: 'rss-expired-fixture', title: 'EXPIRED_WIRE_BODY', desc: 'REMOVE AFTER SEVEN DAYS',
+    link: 'https://source.example/news/old', image: null, source: 'Example Hindi Feed',
+    category: 'top', ts: Date.now() - 8 * 24 * 60 * 60 * 1000, own: false,
   }],
 }));
 
@@ -93,6 +123,24 @@ function readOwnNews() {
 }
 function form(values) { return new URLSearchParams(values); }
 
+test('seven-day retention removes only expired bot stories from public/local backups and keeps manual and manually edited posts', async () => {
+  const items = readOwnNews();
+  assert.equal(items.some((item) => item.id === 'own-sentinel'), true);
+  assert.equal(items.some((item) => item.id === 'own-auto-expired-fixture'), false);
+  assert.equal(items.some((item) => item.id === 'own-auto-edited-fixture' && item.manuallyEdited === true), true);
+  const snapshotText = fs.readFileSync(path.join(privateBackupDir, 'own-news.test-snapshot.json'), 'utf8');
+  assert.equal(snapshotText.includes('EXPIRED_AUTOMATIC_BODY'), false);
+  assert.equal(snapshotText.includes('own-sentinel'), true);
+  assert.equal(snapshotText.includes('KEEP MANUALLY EDITED STORY'), true);
+  const api = await (await fetch(`${baseUrl}/api/news?perPage=60`)).json();
+  assert.equal(api.articles.some((item) => item.id === 'own-auto-expired-fixture'), false);
+  assert.equal(api.articles.some((item) => item.id === 'own-auto-edited-fixture'), true);
+  assert.equal(api.articles.some((item) => item.sourceUrl === 'https://source.example/news/old'), false);
+  const rssWire = api.articles.find((item) => item.sourceUrl === 'https://source.example/news/road-project');
+  assert.ok(rssWire);
+  assert.equal(rssWire.image, 'https://images.example/test/road-project.jpg');
+});
+
 test('Admin authentication and readiness report fail-closed translation plus verified test storage', async () => {
   const unauthorized = await fetch(`${baseUrl}/api/admin/readiness`);
   assert.equal(unauthorized.status, 401);
@@ -117,17 +165,29 @@ test('Admin authentication and readiness report fail-closed translation plus ver
   assert.match(adsTxt, /google\.com, pub-6420078192014556, DIRECT, f08c47fec0942fa0/);
 });
 
-test('Wire news keeps available RSS thumbnails, and stories without photos show a branded cover', async () => {
+test('RSS wire shows original headline/snippet and publisher link, deduplicates headlines, and retains channels beyond global volume', async () => {
   const response = await fetch(`${baseUrl}/api/news?perPage=60`);
   assert.equal(response.status, 200);
   const body = await response.json();
   const wire = body.articles.find((item) => item.id.startsWith('wire-') && item.image === 'https://images.example/test/road-project.jpg');
   assert.ok(wire);
+  assert.equal(wire.title, 'लखनऊ में नई सड़क परियोजना शुरू');
+  assert.equal(wire.desc, 'नगर में सड़क निर्माण की परियोजना शुरू हुई।');
+  assert.equal(wire.sourceName, 'Example Hindi Feed');
   assert.equal(wire.sourceUrl, 'https://source.example/news/road-project');
+  assert.equal(body.articles.filter((item) => item.id.startsWith('wire-') && item.title === wire.title).length, 1);
   const articleHtml = await (await fetch(`${baseUrl}/news/${encodeURIComponent(wire.id)}`)).text();
   assert.match(articleHtml, /class="story-cover"/);
   assert.ok(articleHtml.includes('source.example/news/road-project'));
+  assert.ok(articleHtml.includes('Example Hindi Feed'));
+  assert.ok(articleHtml.includes('नगर में सड़क निर्माण की परियोजना शुरू हुई।'));
+  assert.match(articleHtml, /मूल खबर पढ़ें/);
+  assert.doesNotMatch(articleHtml, /News Uddan का आकलन|आधिकारिक रूप से मिलान अभी बाकी/);
   assert.ok(articleHtml.includes('/imgproxy?u=https%3A%2F%2Fimages.example%2Ftest%2Froad-project.jpg'));
+
+  const business = await (await fetch(`${baseUrl}/api/news?category=business&perPage=60`)).json();
+  assert.ok(business.articles.some((item) => item.wire && item.title === olderBusinessRssFixture.title),
+    'a real RSS channel must not be hidden when higher-volume channels reach a global cap');
 
   const fixtureBytes = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
   const imageFixture = http.createServer((_req, res) => {
@@ -299,7 +359,7 @@ test('Hindi story creation appends without losing older news; non-Hindi story bl
   assert.equal(created.status, 302);
   assert.equal(created.headers.get('location'), '/admin?ok=1');
   let items = readOwnNews();
-  assert.equal(items.length, 2);
+  assert.equal(items.length, 3);
   assert.equal(items.some((x) => x.id === 'own-sentinel' && x.title === originalStory.title), true);
   const newStory = items.find((x) => x.title === 'नई सुरक्षित खबर');
   assert.ok(newStory);
@@ -320,7 +380,7 @@ test('Hindi story creation appends without losing older news; non-Hindi story bl
   assert.equal(blocked.status, 302);
   assert.match(blocked.headers.get('location'), /err=translations/);
   items = readOwnNews();
-  assert.equal(items.length, 2);
+  assert.equal(items.length, 3);
   assert.equal(items.some((x) => x.title === 'An English source headline'), false);
 });
 
@@ -349,7 +409,7 @@ test('Thumbnail upload is authenticated; editing changes only the selected story
   assert.equal(update.status, 302);
   assert.equal(update.headers.get('location'), '/admin?ok=1');
   let items = readOwnNews();
-  assert.equal(items.length, 2);
+  assert.equal(items.length, 3);
   const edited = items.find((x) => x.id === 'own-sentinel');
   assert.equal(edited.title, 'चुनी हुई खबर संपादित');
   assert.equal(edited.image, media.url);
@@ -364,24 +424,40 @@ test('Thumbnail upload is authenticated; editing changes only the selected story
   assert.equal(removedReference.status, 302);
   items = readOwnNews();
   assert.equal(items.find((x) => x.id === 'own-sentinel').image, null);
-  assert.equal(items.length, 2);
+  assert.equal(items.length, 3);
   assert.equal((await fetch(`${baseUrl}${media.url}`)).status, 200);
 
   const deletion = await adminFetch('/admin/delete', {
     method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: form({ id: 'own-sentinel' }),
   });
-  assert.equal(deletion.headers.get('location'), '/admin?err=delete-disabled');
-  assert.equal(readOwnNews().length, 2);
+  assert.equal(deletion.headers.get('location'), '/admin?ok=archived#ownNewsCard');
+  let archived = readOwnNews();
+  assert.equal(archived.length, 3);
+  assert.equal(archived.find((x) => x.id === 'own-sentinel').hidden, true);
+  assert.equal(archived.some((x) => x.id === 'own-sentinel'), true);
+  const publicApi = await (await fetch(`${baseUrl}/api/news`)).json();
+  assert.equal(publicApi.articles.some((x) => x.id === 'own-sentinel'), false);
+
+  const restore = await adminFetch('/admin/restore-story', {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: form({ id: 'own-sentinel' }),
+  });
+  assert.equal(restore.headers.get('location'), '/admin?ok=restored#ownNewsCard');
+  archived = readOwnNews();
+  assert.equal(archived.length, 3);
+  assert.equal(archived.find((x) => x.id === 'own-sentinel').hidden, undefined);
+  const restoredApi = await (await fetch(`${baseUrl}/api/news`)).json();
+  assert.equal(restoredApi.articles.some((x) => x.id === 'own-sentinel'), true);
 });
 
-test('Legacy scheduled publisher is disabled even if persisted settings say autoNews=1; slot times are IST-correct', async () => {
+test('Legacy template scheduler stays disabled and exposes no recycled template slots even when old settings say autoNews=1', async () => {
   const status = await adminFetch('/admin/auto');
   assert.equal(status.status, 200);
   const body = await status.json();
   assert.equal(body.auto, false);
-  assert.equal(body.total, 8);
-  const istSlots = body.slots.map((x) => new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(x.at)));
-  assert.deepEqual(istSlots, ['05:00','07:30','10:00','12:30','15:00','17:30','20:00','22:00']);
+  assert.equal(body.legacyTemplatesEnabled, false);
+  assert.equal(body.total, 0);
+  assert.deepEqual(body.slots, []);
+  assert.deepEqual(body.legacyTemplateSlots, []);
   const before = readOwnNews().length;
   const fill = await adminFetch('/admin/autofill');
   assert.match(fill.headers.get('location'), /ok=auto0/);
@@ -447,4 +523,68 @@ test('Compressed Kapil thumbnail is served as WebP and can be attached by its si
   assert.ok(story.desc.includes('डबल-लॉगिन वाली बेईमानी'));
   const article = await (await fetch(`${baseUrl}/news/${encodeURIComponent(story.id)}`)).text();
   assert.ok(article.includes(`<img src="${imagePath}"`));
+});
+
+test('Admin can pause RSS publishing with one request-body read and cannot re-enable before prerequisites are ready', async () => {
+  const beforePosts = readOwnNews();
+  const paused = await adminFetch('/admin/auto/toggle', {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: form({ enabled: '0' }),
+  });
+  assert.equal(paused.status, 302);
+  assert.equal(paused.headers.get('location'), '/admin?ok=auto-paused#autoNewsPanel');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dataDir, 'settings.json'), 'utf8')).autoRssEnabled, '0');
+  assert.deepEqual(readOwnNews(), beforePosts);
+
+  const blockedEnable = await adminFetch('/admin/auto/toggle', {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: form({ enabled: '1' }),
+  });
+  assert.equal(blockedEnable.headers.get('location'), '/admin?err=auto-not-ready#autoNewsPanel');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dataDir, 'settings.json'), 'utf8')).autoRssEnabled, '0');
+  assert.deepEqual(readOwnNews(), beforePosts);
+});
+
+test('Admin automation status keeps source-backed autopost locked and reports the seven-day wait-for-source policy', async () => {
+  const response = await adminFetch('/admin/auto');
+  assert.equal(response.status, 200);
+  const status = await response.json();
+  assert.equal(status.enabled, false);
+  assert.equal(status.legacyTemplatesEnabled, false);
+  assert.equal(status.autoPublishHardDisabled, true);
+  assert.equal(status.autoPublishLockReason, 'source-map-operator-attestation-required');
+  assert.equal(status.sourceMapApprovalAttested, false);
+  assert.equal(status.sourceApprovalManifestReady, false);
+  assert.equal(status.approvedFeedCount, 0);
+  assert.equal(status.persistentStorageAttested, false);
+  assert.equal(status.durableStorageReady, false);
+  assert.equal(status.retentionDays, 7);
+  assert.equal(status.manualStoriesExpire, false);
+  assert.equal(status.fallbackBehavior, 'wait-for-verified-source');
+});
+
+test('Official health RSS source addition is additive, deduplicated, and leaves posts/settings untouched', async () => {
+  const settingsPath = path.join(dataDir, 'settings.json');
+  const settingsBefore = fs.readFileSync(settingsPath);
+  const postsBefore = readOwnNews();
+  const added = await adminFetch('/admin/auto/sources/add', {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: form({ label: 'Test department RSS', url: 'https://press.example.gov.in/feed.xml', state: 'uttar-pradesh', category: 'sehat' }),
+  });
+  assert.equal(added.status, 302);
+  assert.equal(added.headers.get('location'), '/admin?ok=source-added#autoNewsPanel');
+  const sources = JSON.parse(fs.readFileSync(path.join(dataDir, 'auto-news-sources.json'), 'utf8'));
+  assert.equal(sources.length, 1);
+  assert.equal(sources[0].url, 'https://press.example.gov.in/feed.xml');
+  assert.deepEqual(readOwnNews(), postsBefore);
+  assert.deepEqual(fs.readFileSync(settingsPath), settingsBefore);
+
+  const duplicate = await adminFetch('/admin/auto/sources/add', {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: form({ label: 'Duplicate feed', url: 'https://press.example.gov.in/feed.xml?utm_source=test', state: 'uttar-pradesh', category: 'sehat' }),
+  });
+  assert.equal(duplicate.headers.get('location'), '/admin?err=source-duplicate#autoNewsPanel');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dataDir, 'auto-news-sources.json'), 'utf8')).length, 1);
+  assert.deepEqual(readOwnNews(), postsBefore);
+  assert.deepEqual(fs.readFileSync(settingsPath), settingsBefore);
 });
