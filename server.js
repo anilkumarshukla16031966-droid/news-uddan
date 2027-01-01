@@ -27,7 +27,14 @@ const telegramModule = require('./telegram-command-gateway');
 const privateData = require('./private-data-store');
 const privateGitHubBackup = require('./private-github-backup');
 const newsThumbnail = require('./news-thumbnail');
+const { getTag } = require('./rss-xml');
+const { FEEDS } = require('./rss-feed-config');
 const languageAutomation = require('./language-automation');
+const autoNewsPublisher = require('./auto-news-publisher');
+const healthAiProvider = require('./health-ai-provider');
+const autoNewsRetention = require('./auto-news-retention');
+const autoNewsLimits = require('./auto-news-limits');
+const healthSourceApprovals = require('./health-source-approvals');
 const { Readable } = require('stream');
 
 const PORT = process.env.PORT || 3000;
@@ -41,15 +48,39 @@ const OWN_FILE = path.join(DATA_DIR, 'own-news.json');
 const ANALYTICS_FILE = path.join(DATA_DIR, 'analytics.json');
 const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
 const TELEGRAM_DRAFTS_FILE = path.join(DATA_DIR, 'telegram-drafts.json');
+const AUTO_NEWS_SOURCES_FILE = path.join(DATA_DIR, 'auto-news-sources.json');
+const HEALTH_SOURCE_APPROVALS_FILE = path.join(DATA_DIR, 'health-source-approvals.json');
 
 // Admin password — Render me env var ADMIN_PASS se badal sakte hain
 const ADMIN_PASS = String(process.env.ADMIN_PASS || '').trim();
 const AUTO_PUBLISH_ENABLED = String(process.env.AUTO_PUBLISH_ENABLED || '0') === '1';
-const AUTO_NEWS_FORCE_ON = String(process.env.AUTO_NEWS_FORCE_ON || '1') === '1';
-const AUTO_NEWS_ENABLED = AUTO_NEWS_FORCE_ON || String(process.env.AUTO_NEWS_ENABLED || '0') === '1';
-// User opted to keep new posts working if an unreadable own-news file has no recovery copy.
-// The raw previous file is first copied to the private backup directory; ads/settings are not touched.
-const ALLOW_OVERWRITE_UNRECOVERABLE_NEWS = String(process.env.ALLOW_OVERWRITE_UNRECOVERABLE_NEWS || '1') === '1';
+// Legacy fixed-template autopost is deliberately disabled. The new pipeline uses only
+// deduplicated, source-attributed official RSS items when explicitly enabled in staging.
+const AUTO_NEWS_ENABLED = false;
+const AUTO_RSS_PUBLISH_ENV_ENABLED = String(process.env.AUTO_RSS_PUBLISH_ENABLED || '0') === '1';
+// User requests AI-written health content with automatic publishing. This env flag is only
+// an operator attestation; it cannot replace the exact-feed, reuse-terms manifest in DATA_DIR.
+// Publishing stays locked until both approvals, a provider, and persistent storage are ready.
+const AUTO_RSS_SOURCE_MAP_APPROVED = String(process.env.AUTO_RSS_SOURCE_MAP_APPROVED || '0') === '1';
+const AUTO_RSS_POLL_MS = Math.max(15 * 60 * 1000, Math.min(24 * 60 * 60 * 1000, Number(process.env.AUTO_RSS_POLL_MS) || 60 * 60 * 1000));
+const AUTO_RSS_MAX_POSTS_PER_RUN = Math.max(1, Math.min(20, Number(process.env.AUTO_RSS_MAX_POSTS_PER_RUN) || 8));
+const AUTO_RSS_MAX_POSTS_PER_DAY = Math.max(1, Math.min(8, Number(process.env.AUTO_RSS_MAX_POSTS_PER_DAY) || 8));
+function autoPublishLockReason() {
+  if (!AUTO_RSS_SOURCE_MAP_APPROVED) return 'source-map-operator-attestation-required';
+  if (!autoNewsSourcesSafeToWrite) return 'configured-source-list-unreadable';
+  const mapStatus = healthSourceApprovalStatus();
+  if (!mapStatus.ready) return mapStatus.errors.length ? 'source-map-invalid-or-unapproved' : 'source-map-entries-missing';
+  if (!healthAiProvider.isReady(process.env)) return 'ai-provider-not-configured';
+  if (!durableAutoNewsStorageReady()) return 'persistent-storage-not-attested';
+  return '';
+}
+function autoPublishPrerequisitesReady() { return !autoPublishLockReason(); }
+function autoRssEnabled() {
+  return autoPublishPrerequisitesReady() && (AUTO_RSS_PUBLISH_ENV_ENABLED || (settings && settings.autoRssEnabled === '1'));
+}
+// Fail closed if an unreadable own-news file has no recovery copy. The operator must opt in
+// explicitly to private-copy-before-write; that flag cannot recover unknown/corrupted story contents.
+const ALLOW_OVERWRITE_UNRECOVERABLE_NEWS = String(process.env.ALLOW_OVERWRITE_UNRECOVERABLE_NEWS || '0') === '1';
 const AUTO_TRANSLATION_ENABLED = String(process.env.AUTO_TRANSLATION_ENABLED || '0') === '1';
 const TELEGRAM_ENABLED = String(process.env.TELEGRAM_ENABLED || '0') === '1';
 const NEWS_INGEST_TOKEN = String(process.env.NEWS_INGEST_TOKEN || '');
@@ -68,31 +99,12 @@ function emailHtml() {
 }
 // TREND engine settings
 const TREND_WINDOW_MS = 24 * 60 * 60 * 1000;   // 24 ghante ki trend window
-const KEEP_MS = 3 * 24 * 60 * 60 * 1000;       // khabren 3 din tak store rahengi
+const KEEP_MS = autoNewsRetention.AUTO_NEWS_RETENTION_MS; // automated feed/wire cache: 7 days; manual ownNews never expires
 const TREND_HALF_LIFE  = 6 * 60 * 60 * 1000;   // purani khabar ka weight aadha, har 6 ghante me
 
 // ---------------------------------------------------------------------------
-// Feed configuration (17 feeds)
+// RSS feed list is kept in rss-feed-config.js and regression-tested there.
 // ---------------------------------------------------------------------------
-const FEEDS = [
-  { url: 'https://news.google.com/rss?hl=hi-IN&gl=IN&ceid=IN:hi',                                  category: 'top',        source: 'Google News' },
-  { url: 'https://news.google.com/rss/headlines/section/topic/NATION?hl=hi&gl=IN&ceid=IN:hi',      category: 'desh',       source: 'Google News' },
-  { url: 'https://feeds.feedburner.com/ndtvkhabar-latest',                                         category: 'desh',       source: 'NDTV India' },
-  { url: 'https://feeds.bbci.co.uk/hindi/rss.xml',                                                 category: 'desh',       source: 'BBC Hindi' },
-  { url: 'https://www.aajtak.in/rssfeeds/?id=home',                                                category: 'desh',       source: 'Aaj Tak' },
-  { url: 'https://www.amarujala.com/rss/breaking-news.xml',                                        category: 'desh',       source: 'Amar Ujala' },
-  { url: 'https://news.google.com/rss/headlines/section/topic/WORLD?hl=hi&gl=IN&ceid=IN:hi',       category: 'duniya',     source: 'Google News' },
-  { url: 'https://news.google.com/rss/search?q=lucknow%20OR%20%E0%A4%B2%E0%A4%96%E0%A4%A8%E0%A4%8A&hl=hi&gl=IN&ceid=IN:hi', category: 'lucknow', source: 'Google News' },
-  { url: 'https://news.google.com/rss/search?q=%E0%A4%89%E0%A4%A4%E0%A5%8D%E0%A4%A4%E0%A4%B0%20%E0%A4%AA%E0%A5%8D%E0%A4%B0%E0%A4%A6%E0%A5%87%E0%A4%B6&hl=hi&gl=IN&ceid=IN:hi', category: 'lucknow', source: 'Google News' },
-  { url: 'https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=hi&gl=IN&ceid=IN:hi',    category: 'business',   source: 'Google News' },
-  { url: 'https://timesofindia.indiatimes.com/rssfeeds/1898055.cms',                               category: 'business',   source: 'Times of India' },
-  { url: 'https://news.google.com/rss/headlines/section/topic/SPORTS?hl=hi&gl=IN&ceid=IN:hi',      category: 'khel',       source: 'Google News' },
-  { url: 'https://timesofindia.indiatimes.com/rssfeeds/4719148.cms',                               category: 'khel',       source: 'Times of India' },
-  { url: 'https://feeds.bbci.co.uk/hindi/sport/rss.xml',                                           category: 'khel',       source: 'BBC Hindi' },
-  { url: 'https://news.google.com/rss/headlines/section/topic/ENTERTAINMENT?hl=hi&gl=IN&ceid=IN:hi', category: 'manoranjan', source: 'Google News' },
-  { url: 'https://timesofindia.indiatimes.com/rssfeeds/1081479906.cms',                            category: 'manoranjan', source: 'Times of India' },
-  { url: 'https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=hi&gl=IN&ceid=IN:hi',  category: 'tech',       source: 'Google News' },
-];
 
 const BLOCKED_SOURCES = ['vietnam.vn','gamsgo','coupons','dealsshutter','bajajfinserv markets','fonearena deals','promo','casino','betting','lottery'];
 const SPAM_TITLE_PATTERNS = [
@@ -118,6 +130,7 @@ const CATEGORIES = {
   amethi:     { label: 'अमेठी' },
   rajya:      { label: 'राज्य' },
   krishi:     { label: 'कृषि' },
+  sehat:      { label: 'स्वास्थ्य' },
   desh:       { label: 'देश' },
   duniya:     { label: 'दुनिया' },
   business:   { label: 'बिज़नेस' },
@@ -153,6 +166,10 @@ function normalizeState(value = '') {
 }
 function stateSelectOptions(selected = '') {
   return `<option value="">राज्य चुनें</option>${STATES.map(([id, hi, en]) => `<option value="${id}"${id === selected ? ' selected' : ''}>${hi} / ${en}</option>`).join('')}`;
+}
+function categoryOptions(selected = 'rajya') {
+  return Object.entries(CATEGORIES).filter(([id]) => autoNewsPublisher.ALLOWED_CATEGORIES.has(id))
+    .map(([id, meta]) => `<option value="${esc(id)}"${id === selected ? ' selected' : ''}>${esc(meta.label)}</option>`).join('');
 }
 function sourceLanguageOptions() {
   return `<option value="">राज्य के अनुसार स्वतः</option>${Object.entries(languageAutomation.LANGUAGE_META)
@@ -192,7 +209,8 @@ function publicImageUrl(value = '') {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-function fetchUrl(url, redirectsLeft = 5) {
+function fetchUrl(url, redirectsLeft = 5, options = {}) {
+  if (options.officialOnly && !autoNewsPublisher.isOfficialGovUrl(url)) return Promise.reject(new Error('OFFICIAL_HTTPS_HOST_REQUIRED'));
   return new Promise((resolve, reject) => {
     const mod = url.startsWith('https') ? https : http;
     const req = mod.get(url, {
@@ -205,7 +223,8 @@ function fetchUrl(url, redirectsLeft = 5) {
       if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location && redirectsLeft > 0) {
         const next = new URL(res.headers.location, url).toString();
         res.resume();
-        return resolve(fetchUrl(next, redirectsLeft - 1));
+        if (options.officialOnly && !autoNewsPublisher.isOfficialGovUrl(next)) { res.resume(); return reject(new Error('OFFICIAL_REDIRECT_HOST_REQUIRED')); }
+        return resolve(fetchUrl(next, redirectsLeft - 1, options));
       }
       if (res.statusCode !== 200) { res.resume(); return reject(new Error('HTTP ' + res.statusCode)); }
       const chunks = [];
@@ -235,14 +254,8 @@ function stripTags(s = '') {
     .replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-function getTag(xml, tag) {
-  const re = new RegExp('<' + tag + '[^>]*>([\\s\\S]*?)<\\/' + tag + '>', 'i');
-  const m = xml.match(re);
-  return m ? m[1] : '';
-}
-
 function getAttr(xml, tag, attr) {
-  const re = new RegExp('<' + tag + '[^>]*\\s' + attr + '="([^"]*)"', 'i');
+  const re = new RegExp('<' + tag + '[^>]*\s' + attr + '="([^"]*)"', 'i');
   const m = xml.match(re);
   return m ? decodeEntities(m[1]) : '';
 }
@@ -276,6 +289,7 @@ function sanitizeArticle(a) {
   out.district = cleanText(a.district || '').slice(0, 80);
   out.locality = cleanText(a.locality || '').slice(0, 100);
   out.sourceUrl = cleanHttpUrl(a.sourceUrl || '');
+  out.sourceName = cleanText(a.sourceName || '').slice(0, 100);
   out.videoUrl = cleanVideoUrl(a.videoUrl || '');
   if (a.image) out.image = cleanImageUrl(a.image);
   out.originalLanguage = languageAutomation.languageCode(a.originalLanguage) || 'hi';
@@ -354,7 +368,7 @@ function parseFeed(xml, feed) {
     // Google News ka <source> column asli publisher ka naam hota hai — use store nahi karte (source-naam nahi dikhana)
     if (srcTag && !/google news/i.test(feed.source)) {
       source = srcTag;
-      finalTitle = title.replace(new RegExp('\\s*[-–|]\\s*' + srcTag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*$'), '');
+      finalTitle = title.replace(new RegExp('\s*[-–|]\s*' + srcTag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\s*$'), '');
     } else if (/google news/i.test(feed.source)) {
       const parts = title.split(' - ');
       if (parts.length > 1) {
@@ -376,179 +390,67 @@ function parseFeed(xml, feed) {
 }
 
 // ---------------------------------------------------------------------------
-// NEWS WIRE — bahar ki khabar se "apni khabar" (copyright-safe)
-//   Niyam: sirf TATHYA (kya hua, kahan, kab, kaun) lete hain.
-//   Doosri site ka koi vaakya, koi heading, koi shabd ka kram copy nahi hota.
-//   Poora varta apni bhasha me naye sire se likha jaata hai + apni raay jodi jaati hai.
+// RSS WIRE — show the publisher's headline and short RSS snippet as-is.
+// No synthetic article body, recycled commentary, or invented facts are added.
 // ---------------------------------------------------------------------------
-
-// Category ke hisaab se "angle" ki lines (apni raay / upyogita)
-const WIRE_ANGLE = {
-  top: ['यह खबर आज चर्चा में है — और इसका असर आम आदमी पर सीधा पड़ेगा।',
-        'इस घटनाक्रम पर आगे की जानकारी आने पर अपडेट किया जाएगा।'],
-  lucknow: ['लखनऊ और आसपास के जिलों के लोगों को इससे जुड़ी जानकारी रखनी चाहिए।',
-            'स्थानीय स्तर पर इसका असर आने वाले दिनों में दिख सकता है।'],
-  desh: ['देशभर में इस घटनाक्रम पर नजर रखी जा रही है।',
-         'आम लोगों के लिए यह जानना जरूरी है कि इसका असर किन चीजों पर पड़ेगा।'],
-  duniya: ['अंतरराष्ट्रीय स्तर पर इसका असर आगे देखने को मिल सकता है।',
-           'भारत पर इसका क्या असर होगा, यह आने वाले समय में साफ होगा।'],
-  business: ['बाजार और आम उपभोक्ता दोनों के लिए यह खबर अहम है।',
-             'पैसे से जुड़े फैसलों पर इसका असर पड़ सकता है, इसलिए जानकारी रखें।'],
-  khel: ['खेल प्रेमियों के लिए यह खबर खास है।',
-         'आगे के मुकाबलों और टीम के फैसलों पर इसका असर देखने को मिल सकता है।'],
-  manoranjan: ['मनोरंजन जगत की इस खबर पर दर्शकों की नजर टिकी है।',
-               'आगे क्या होगा, इसका इंतजार प्रशंसकों को रहेगा।'],
-  tech: ['तकनीक से जुड़े लोगों के लिए यह जानकारी काम की है।',
-         'आम उपभोक्ता पर इसका असर आने वाले समय में दिखेगा।'],
-};
-
-const WIRE_ASK = ['जानिए पूरी बात', 'क्या है मामला', 'क्यों है यह खबर में', 'एक नजर में'];
-
-// heading banane ke liye tathy ka saaf phrase (kisi ki heading jaisa-hi-shabd nahi)
-function factPhrase(rawTitle) {
-  let t = String(rawTitle || '')
-    .replace(/\s*[|–—]\s*[^|–—]{2,40}$/, '')
-    .replace(/\s*-\s*[^-]{2,40}$/, '')
-    .replace(/\s*\((?:वीडियो|फोटो|तस्वीर)[^)]*\)/g, '')
-    .replace(/["“”']/g, '')
+function rssHeadlineKey(title) {
+  return cleanText(stripSourceTags(title || ''))
+    .toLocaleLowerCase('hi-IN')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  if (t.length > 70) t = t.slice(0, 68).replace(/[\s,،]+$/, '') + '…';
-  return t;
 }
 
-// heading — tathy ke aage apna frame, poora naya vaakya
-function wireHeadingTitle(rawTitle, category) {
-  const fact = factPhrase(rawTitle);
-  const cat = CATEGORIES[category]?.label || 'खबर';
-  const n = Math.abs(hashCodeNum(fact));
-  const tail = [
-    'पूरी जानकारी पढ़िए',
-    'क्या है पूरा मामला',
-    'जानिए क्या है वजह',
-    'यहां पढ़ें पूरी बात',
-    'एक नजर में',
-  ][n % 5];
-  const head = [
-    `${fact}`,
-    `${cat}: ${fact}`,
-    `${fact}`,
-  ][n % 3];
-  let t = `${head} — ${tail}`;
-  if (t.length > 125) t = t.slice(0, 123).trim() + '…';
-  return t;
-}
-
-// khoobsoorat tathy — numbers, dates, percentages (ye tathy copyright ke daayre me nahi aate)
-function keyFacts(text) {
-  const t = String(text || '').replace(/[|–—]/g, ' ');
-  const out = [];
-  const add = (v) => { v = String(v).trim(); if (v && !out.includes(v) && out.length < 5) out.push(v); };
-  // "20 हजार रुपये", "350", "5 साल", "12 प्रतिशत", "दिसंबर 2026"
-  const re = /([\d०-९]+(?:[.,][\d०-९]+)?)\s*(हजार|लाख|करोड़|प्रतिशत|फीसदी|रुपये|रुपए|साल|दिन|महीने|बजे|किलोमीटर|किमी|लोग|लोगों|लोगो|लड़कियों|बच्चों|बच्चे|विद्यार्थी|छात्र|एकड़|टन|मीटर|फीट)?/g;
-  let m;
-  while ((m = re.exec(t)) && out.length < 5) {
-    const unit = m[2] ? ' ' + m[2] : '';
-    add(m[1] + unit);
+function dedupeRssArticles(items) {
+  const byHeadline = new Map();
+  for (const item of (Array.isArray(items) ? items : [])) {
+    const key = rssHeadlineKey(item && item.title);
+    const fallbackKey = key || `id:${String(item && item.id || '')}`;
+    const previous = byHeadline.get(fallbackKey);
+    if (!previous || Number(item.ts || 0) > Number(previous.ts || 0)) byHeadline.set(fallbackKey, item);
   }
-  return out;
+  return [...byHeadline.values()];
 }
 
-// ek shabd ka numeric hash
-function hashCodeNum(str) {
-  let h = 0;
-  for (let i = 0; i < String(str).length; i++) h = (h * 31 + String(str).charCodeAt(i)) | 0;
-  return h;
-}
-
-// ---- apni bhasha me poora varta (tathy + apni baat, koi vaakya copy nahi) ----
-function wireBody(feedItem, category) {
-  const rawAll = String(feedItem.title || '') + ' ' + String(feedItem.desc || '');
-  const fact = factPhrase(feedItem.title);
-  const cat = CATEGORIES[category]?.label || 'खबर';
-  const n = Math.abs(hashCodeNum(fact + category));
-  const numbers = keyFacts(rawAll);
-
-  // 1) mukhya baat
-  const p1 = [
-    `${fact}। यह खबर आज ${cat} में सबसे ज्यादा चर्चा में है।`,
-    `${fact}। इस घटनाक्रम ने ${cat} में सबका ध्यान खींचा है।`,
-    `${fact}। ${cat} से जुड़े लोग इस पर नजर बनाए हुए हैं।`,
-  ][n % 3];
-
-  // 2) tathy ki lines — numbers highlight
-  let p2;
-  if (numbers.length >= 2) {
-    p2 = `जो आंकड़े सामने आए हैं, उनमें ${numbers.slice(0, 3).join(', ')} जैसी बातें शामिल हैं। इन आंकड़ों को समझने की सबसे आसान बात यह है कि ये सीधे आम आदमी के रोज के हिसाब से जुड़े हैं।`;
-  } else if (numbers.length === 1) {
-    p2 = `खबर में मुख्य आंकड़ा ${numbers[0]} का है। ऐसे मामलों में सही जानकारी आधिकारिक सूचना से लेना ही सबसे सुरक्षित रहता है।`;
-  } else {
-    p2 = 'इस खबर के साथ जो तथ्य सामने आए हैं, उनका आधिकारिक रूप से मिलान अभी बाकी है। इसलिए अभी जल्दबाजी में नतीजा नहीं निकालना चाहिए।';
-  }
-
-  // 3) apni raay — ye hissa kisi bhi source me nahi hota
-  const p3 = [
-    `News Uddan का आकलन: ${cat} की सबसे बड़ी खबरें अक्सर जेब, समय और सुविधा से जुड़ी होती हैं। इस खबर में भी देखना यही है कि इसका असर किन चीजों पर पड़ेगा।`,
-    `हमारी राय में इस खबर को सिर्फ सुर्खी तक सीमित न रखें। बड़ी खबरों के पीछे का कारण समझना ज्यादा काम का होता है, और वही बात आम पाठक के काम आती है।`,
-    `News Uddan का नजरिया: हर बड़ी खबर के दो पहलू होते हैं — क्या हुआ, और उसका असर क्या होगा। पहला पहलू सबको पता चल जाता है, दूसरा पहलू ही असली काम की बात है।`,
-  ][n % 3];
-
-  // 4) salah — category ke hisaab se
-  const advice = {
-    top: 'पाठकों से अनुरोध है कि बड़ी खबरों में अफवाह और सच के बीच फर्क समझें और शेयर करने से पहले एक बार पुष्टि करें।',
-    lucknow: 'लखनऊ और आसपास के लोगों से अनुरोध है कि प्रशासन की आधिकारिक सूचना पर ही ध्यान दें। इससे आपका समय भी बचेगा और भ्रम भी नहीं फैलेगा।',
-    desh: 'देश से जुड़े फैसलों में कागजी जानकारी और आधिकारिक सूचना पहले जांच लें। इससे बाद में होने वाली परेशानियों से बचा सकता है।',
-    duniya: 'अंतरराष्ट्रीय खबरें कई बार बढ़ा-चढ़ाकर पेश होती हैं। पुष्टि के बाद ही किसी नतीजे पर पहुंचें।',
-    business: 'पैसे से जुड़ा कोई भी फैसला करने से पहले बैंक, सलाहकार या आधिकारिक दस्तावेज से जानकारी जरूर लें।',
-    khel: 'खेल की खबरों में आधिकारिक बयान और अधूरी जानकारी में फर्क समझना जरूरी है।',
-    manoranjan: 'मनोरंजन जगत की खबरों में अफवाह सबसे तेज फैलती है — पुष्टि के बाद ही विश्वास करें।',
-    tech: 'नई तकनीक या डिवाइस से जुड़ी खबरों में कंपनी का आधिकारिक बयान और शर्तें ध्यान से पढ़ें।',
-  }[category] || 'आधिकारिक जानकारी पर भरोसा करें और अधूरी खबर आगे न बढ़ाएं।';
-
-  // 5) aage kya
-  const p5 = 'News Uddan की टीम इस खबर पर नजर रखे हुए है। जैसे ही भरोसेमंद जानकारी मिलेगी, यह रिपोर्ट अपडेट कर दी जाएगी।';
-
-  return [p1, p2, p3, advice, p5];
-}
-
-// khali ya sirf test-bhari khabren (jaise "टेस्ट खबर") wire me na aayein
 function hasRealFacts(a) {
-  const t = String(a.title || '').trim();
-  if (t.length < 12) return false;
-  if (/\bटेस्ट\b|test khabar|^test/i.test(t)) return false;
-  if (!/[\u0900-\u097F]/.test(t) && t.split(' ').length < 3) return false;
+  const title = String(a && a.title || '').trim();
+  if (title.length < 12) return false;
+  if (/\bटेस्ट\b|test khabar|^test/i.test(title)) return false;
+  if (!/[\u0900-\u097F]/.test(title) && title.split(/\s+/).length < 3) return false;
   return true;
 }
 
 function buildWireArticles() {
   const now = Date.now();
-  const WINDOW = 72 * 60 * 60 * 1000;       // 3 din tak ki khabren (gayab nahi hotin)
-  const PER_TOPIC = 3;                       // har vishay se khabren (duplicate se bacho)
+  const keepFrom = now - KEEP_MS;
   const out = [];
-  const usedTitles = new Set();
-  for (const a of articles) {
-    if (now - a.ts > WINDOW) continue;
-    if (!hasRealFacts(a)) continue;          // khali test khabren chhod do
-    const phrase = factPhrase(a.title);
-    const key = phrase.toLowerCase().split(' ').slice(0, 5).join(' ');
-    if (!key || usedTitles.has(key)) continue;
-    if (usedTitles.size >= 60) break;
-    usedTitles.add(key);
-    const title = wireHeadingTitle(a.title, a.category);
-    const body = wireBody(a, a.category);
+  const sorted = dedupeRssArticles(articles).sort((a, b) => Number(b.ts || 0) - Number(a.ts || 0));
+
+  for (const a of sorted) {
+    if (!Number.isFinite(Number(a.ts)) || Number(a.ts) < keepFrom) continue;
+    if (!hasRealFacts(a)) continue;
+
+    const title = cleanText(stripSourceTags(a.title || ''));
+    const key = rssHeadlineKey(title);
+    if (!key) continue;
+    const snippet = cleanMultiline(a.desc || '').slice(0, 160);
+    const sourceName = cleanText(a.source || 'RSS स्रोत').slice(0, 100);
+
     out.push({
-      id: 'wire-' + hashId(key + a.category),
+      id: 'wire-' + hashId(key),
       title,
-      desc: body.join('\n\n'),
-      link: '',                        // avoid linking RSS text directly from the card
-      sourceUrl: cleanHttpUrl(a.link || ''), // preserve an attribution/reference link on the full story
-      image: cleanImageUrl(a.image || '') || null, // use a feed thumbnail when supplied; UI fallback fills missing images
+      desc: snippet || 'इस RSS item में छोटा विवरण नहीं दिया गया। पूरी खबर मूल स्रोत पर पढ़ें।',
+      link: '',
+      sourceUrl: cleanHttpUrl(a.link || ''),
+      sourceName,
+      image: cleanImageUrl(a.image || '') || null,
       source: SITE_NAME,
-      category: a.category,
-      ts: a.ts,
-      own: false,                       // ⭐ ye autopilot/khud likhi khabren nahi hain
-      wire: true,                       // "News Wire" — apni bhasha me likha, par daily desk nahi
+      category: CATEGORIES[a.category] ? a.category : 'top',
+      ts: Number(a.ts),
+      own: false,
+      wire: true,
     });
+    if (out.length >= MAX_ARTICLES) break;
   }
   return out;
 }
@@ -1980,6 +1882,8 @@ function autoArticleForSlot(slotIdx, dayYmd, baseDate) {
 function autoPlan(now) {
   now = now || new Date();
   const ymd = istYmd(now);
+  // Do not expose or materialize the old fixed template queue while its publisher is disabled.
+  if (!AUTO_NEWS_ENABLED) return { ymd, list: [] };
   const [year, month, day] = ymd.split('-').map(Number);
   const out = [];
   for (let i = 0; i < AUTO_SLOTS.length; i++) {
@@ -1993,6 +1897,8 @@ function autoPlan(now) {
   return { ymd, list: out };
 }
 function dailyDeskArticle() {
+  // The legacy template queue is disabled; callers must use source-backed RSS instead.
+  if (!AUTO_NEWS_ENABLED) return null;
   // ab "daily desk" ka matlab = aaj ka sabse naya due slot
   const { list } = autoPlan(new Date());
   const due = list.filter((x) => x.due);
@@ -2033,6 +1939,7 @@ function autoToday() {
 
 // purane din ke beeta huye slots bhi publish kar do (agar site band thi)
 function backfillAuto(days) {
+  if (!AUTO_NEWS_ENABLED || settings.autoNews === '0') return 0;
   const now = new Date();
   let added = 0;
   for (let k = 1; k <= days; k++) {
@@ -2051,8 +1958,19 @@ function backfillAuto(days) {
 // Store
 // ---------------------------------------------------------------------------
 let articles = [];      // RSS feed articles
-let ownNews = [];       // aapki khud ki khabren
+let ownNews = [];       // manual stories are permanent; bot-marked stories expire after seven days
+let autoNewsState = autoNewsPublisher.createState();
+let extraAutoNewsFeeds = [];
+let autoNewsSourcesSafeToWrite = true;
+let healthSourceApprovalRaw = [];
+let healthSourceApprovalLoadError = '';
+let autoNewsRunPromise = null;
+let cloudBootComplete = false;
+let cloudBootHealthy = false;
+let cloudLoadStatus = 'not-started';
 let ownNewsSafeToWrite = true; // false if the primary file is unreadable and no valid private snapshot exists
+let pendingRemoteAutoNewsCleanup = false;
+let autoNewsRetentionStatus = { lastRun: 0, removed: 0, localCleanupOk: true, remoteCleanup: 'not-run' };
 let settingsSafeToWrite = true;
 let analyticsSafeToWrite = true;
 let lastUpdated = 0;
@@ -2084,8 +2002,9 @@ let settings = {
   lastBackup: 0,
   lastBackupOk: '',
   lastBackupErr: '',
-  autoNews: '1',                  // user opted in to the prewritten 8-slot template publisher
-  lastAutoDay: '',                // kis din ki autopilot chali
+  autoNews: '1',                  // legacy preference is retained for compatibility; template auto-publishing is disabled
+  autoRssEnabled: '0',            // source-backed official RSS posting is off until an operator enables it
+  lastAutoDay: '',                // legacy template field retained; not used by the RSS publisher
 };
 
 function ensureDir() {
@@ -2098,9 +2017,10 @@ function saveJson(file, obj) {
   if (file === OWN_FILE && !ownNewsSafeToWrite) return false;
   if (file === SETTINGS_FILE && !settingsSafeToWrite) return false;
   if (file === ANALYTICS_FILE && !analyticsSafeToWrite) return false;
+  if (file === AUTO_NEWS_SOURCES_FILE && !autoNewsSourcesSafeToWrite) return false;
   try {
     ensureDir();
-    if ([OWN_FILE, SETTINGS_FILE, ANALYTICS_FILE].includes(file)) {
+    if ([OWN_FILE, SETTINGS_FILE, ANALYTICS_FILE, AUTO_NEWS_SOURCES_FILE].includes(file)) {
       privateData.atomicWriteJson(file, obj, { backupDir: PRIVATE_BACKUP_DIR, label: path.basename(file, '.json'), keep: 16 });
     } else {
       const temp = `${file}.${process.pid}.${crypto.randomBytes(5).toString('hex')}.tmp`;
@@ -2110,6 +2030,106 @@ function saveJson(file, obj) {
     return true;
   } catch (e) { console.error('[save]', e.message); return false; }
 }
+function readOwnNewsHistory() {
+  const files = [];
+  const active = loadJson(OWN_FILE, null);
+  if (active && Array.isArray(active.items)) files.push(active);
+  try {
+    if (fs.existsSync(PRIVATE_BACKUP_DIR)) {
+      const snapshots = fs.readdirSync(PRIVATE_BACKUP_DIR)
+        .filter((name) => name.startsWith('own-news.') && name.endsWith('.json'))
+        .map((name) => ({ file: path.join(PRIVATE_BACKUP_DIR, name), time: fs.statSync(path.join(PRIVATE_BACKUP_DIR, name)).mtimeMs }))
+        .sort((a, b) => b.time - a.time);
+      for (const entry of snapshots) {
+        const snapshot = loadJson(entry.file, null);
+        if (snapshot && Array.isArray(snapshot.items)) files.push(snapshot);
+      }
+    }
+  } catch (error) { console.warn(`[store] private news-history scan skipped: ${error.message}`); }
+  return files;
+}
+function mergeOwnNewsHistory(proposed, now = Date.now()) {
+  const currentItems = autoNewsRetention.filterExpiredAutomaticNews(Array.isArray(proposed) ? proposed : [], now).items;
+  const historyItems = readOwnNewsHistory().flatMap((doc) =>
+    autoNewsRetention.filterExpiredAutomaticNews(doc.items, now).items);
+  return privateData.mergeNewsById(currentItems, historyItems);
+}
+function scrubExpiredAutomaticNewsFiles(now = Date.now()) {
+  const result = autoNewsRetention.scrubExpiredAutomaticNewsFiles({ activeFile: OWN_FILE, backupDir: PRIVATE_BACKUP_DIR, now });
+  if (result.expiredIds.length) pendingRemoteAutoNewsCleanup = true;
+  if (!result.ok) console.error(`[auto-news-retention] local private cleanup incomplete: ${result.errors.map((item) => path.basename(item.file)).join(', ')}`);
+  return result;
+}
+function loadAutoNewsSources() {
+  if (!fs.existsSync(AUTO_NEWS_SOURCES_FILE)) {
+    extraAutoNewsFeeds = [];
+    autoNewsSourcesSafeToWrite = true;
+    return;
+  }
+  try {
+    const raw = JSON.parse(fs.readFileSync(AUTO_NEWS_SOURCES_FILE, 'utf8'));
+    if (!Array.isArray(raw)) throw new Error('source list is not an array');
+    extraAutoNewsFeeds = autoNewsPublisher.parseExtraFeeds(raw, STATES);
+    autoNewsSourcesSafeToWrite = true;
+  } catch (error) {
+    extraAutoNewsFeeds = [];
+    autoNewsSourcesSafeToWrite = false;
+    console.error(`[auto-news] source list unreadable; source changes blocked: ${error.message}`);
+  }
+}
+function autoNewsFeeds() {
+  return [...autoNewsPublisher.DEFAULT_FEEDS, ...extraAutoNewsFeeds];
+}
+function loadHealthSourceApprovals() {
+  healthSourceApprovalLoadError = '';
+  if (!fs.existsSync(HEALTH_SOURCE_APPROVALS_FILE)) {
+    healthSourceApprovalRaw = [];
+    return;
+  }
+  try {
+    const raw = JSON.parse(fs.readFileSync(HEALTH_SOURCE_APPROVALS_FILE, 'utf8'));
+    if (!Array.isArray(raw)) throw new Error('manifest is not an array');
+    healthSourceApprovalRaw = raw;
+  } catch (error) {
+    healthSourceApprovalRaw = null;
+    healthSourceApprovalLoadError = String(error && error.message || error).slice(0, 120);
+    console.error(`[auto-news] health source approval manifest unreadable; publishing locked: ${healthSourceApprovalLoadError}`);
+  }
+}
+function healthSourceApprovalStatus() {
+  if (healthSourceApprovalLoadError) {
+    return { ready: false, approvals: [], missingFeedIds: autoNewsFeeds().map((feed) => feed.id), errors: ['manifest-unreadable'] };
+  }
+  return healthSourceApprovals.validateManifest(healthSourceApprovalRaw, autoNewsFeeds(), Date.now());
+}
+function persistentStorageAttested() {
+  return String(process.env.DATA_DIR_PERSISTENT || '0') === '1';
+}
+function privateRemoteBackupConfigured() {
+  return ghReady() && settings.autoBackup === '1';
+}
+function durableAutoNewsStorageReady() {
+  // Bot stories must stay on a persistent DATA_DIR through their 7-day public window,
+  // then be scrubbed. GitHub backups keep commit history, so they are not a substitute.
+  return persistentStorageAttested();
+}
+function saveAutoNewsSources(candidate) {
+  if (!autoNewsSourcesSafeToWrite || autoNewsRunPromise) return false;
+  let validated;
+  try { validated = autoNewsPublisher.parseExtraFeeds(candidate, STATES); }
+  catch (error) { console.warn(`[auto-news] source list rejected: ${error.message}`); return false; }
+  if (!saveJson(AUTO_NEWS_SOURCES_FILE, validated)) return false;
+  extraAutoNewsFeeds = validated;
+  queueCloudSave();
+  return true;
+}
+function mergeAutoNewsSources(incoming) {
+  return autoNewsPublisher.parseExtraFeeds([...(extraAutoNewsFeeds || []), ...(Array.isArray(incoming) ? incoming : [])], STATES);
+}
+function mergeAutoNewsStatesFromHistory(documents) {
+  return autoNewsPublisher.mergeStateHistory((documents || []).map((doc) => doc && doc.autoNewsState).filter(Boolean));
+}
+
 function migrateBundledDataToPersistentDir() {
   if (path.resolve(APP_DATA_DIR) === path.resolve(DATA_DIR)) return;
   try { fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 }); } catch {}
@@ -2128,10 +2148,13 @@ function loadFromDisk() {
   migrateBundledDataToPersistentDir();
   const raw = loadJson(DATA_FILE, null);
   if (raw && Array.isArray(raw.articles)) {
-    articles = raw.articles.filter((a) => !isBlocked(a.source, a.title));
+    const keepFrom = Date.now() - KEEP_MS;
+    const retained = raw.articles.filter((a) => !isBlocked(a.source, a.title) && Number.isFinite(Number(a.ts)) && Number(a.ts) > keepFrom);
+    articles = dedupeRssArticles(retained);
     lastUpdated = raw.lastUpdated || 0;
     feedStats = raw.feedStats || [];
-    console.log(`[store] ${articles.length} RSS articles loaded`);
+    console.log(`[store] ${articles.length} RSS articles loaded (7-day retention; duplicate headlines removed)`);
+    if (articles.length !== raw.articles.length) saveToDisk();
   }
   const own = privateData.loadJsonRecover(OWN_FILE, null, {
     backupDir: PRIVATE_BACKUP_DIR, label: 'own-news', validate: (x) => !!x && Array.isArray(x.items),
@@ -2165,8 +2188,25 @@ function loadFromDisk() {
     settingsSafeToWrite = false;
     console.error('[store] settings file exists but could not be validated/recovered; settings writes are blocked');
   }
-  // Enabling the template autopilot changes only this in-memory preference; it does not rewrite ad settings.
-  if (AUTO_NEWS_FORCE_ON && AUTO_NEWS_ENABLED) settings.autoNews = '1';
+  const ownHistory = readOwnNewsHistory();
+  autoNewsState = mergeAutoNewsStatesFromHistory(ownHistory);
+  const loadedOwnCount = ownNews.length;
+  const preserved = mergeOwnNewsHistory(ownNews);
+  const recoveredCount = preserved.added;
+  ownNews = preserved.items;
+  const expiredCount = Math.max(0, loadedOwnCount - ownNews.length);
+  if (recoveredCount) console.warn(`[store] restored ${recoveredCount} older story ID(s) from private snapshots`);
+  if (expiredCount) console.log(`[auto-news-retention] removed ${expiredCount} bot post(s) older than 7 days; manual stories were retained`);
+  loadAutoNewsSources();
+  loadHealthSourceApprovals();
+  if (ownNewsSafeToWrite) {
+    if (recoveredCount || expiredCount) saveOwn();
+    else {
+      const scrub = scrubExpiredAutomaticNewsFiles();
+      if (scrub.removed) saveOwn();
+    }
+  }
+  // The RSS publisher never changes settings.json; legacy template autopost remains off.
 }
 
 let saveTimer = null;
@@ -2188,17 +2228,57 @@ function saveOwn() {
     console.error('[store] own-news write blocked because existing data could not be validated/recovered');
     return false;
   }
-  if (ownNews.length === 0 && process.env.ALLOW_EMPTY_NEWS_RESET !== '1') {
-    const previous = loadJson(OWN_FILE, null);
-    if (previous && Array.isArray(previous.items) && previous.items.length) {
-      ownNews = previous.items;
-      console.error('[store] refused empty own-news overwrite; restored previous non-empty list');
-      return false;
-    }
-  }
-  if (!saveJson(OWN_FILE, { items: ownNews })) return false;
+  // Manual stories are preserved by ID. Only bot-marked stories past 7 days expire.
+  const before = ownNews.length;
+  const preserved = mergeOwnNewsHistory(ownNews);
+  ownNews = preserved.items;
+  const expired = Math.max(0, before - ownNews.length);
+  if (preserved.added) console.warn(`[store] prevented loss of ${preserved.added} saved story ID(s)`);
+  if (expired) console.log(`[auto-news-retention] expired ${expired} automatic story row(s); manual stories were retained`);
+  if (!saveJson(OWN_FILE, { items: ownNews, autoNewsState })) return false;
+  const scrub = scrubExpiredAutomaticNewsFiles();
+  if (!scrub.ok) console.error('[auto-news-retention] one or more local private snapshots still need cleanup');
   queueCloudSave();
   return true;
+}
+async function purgeExpiredAutomaticNews(now = Date.now()) {
+  const filtered = autoNewsRetention.filterExpiredAutomaticNews(ownNews, now);
+  const autoRowsRemoved = filtered.removed;
+  if (filtered.removed) {
+    // Hide expired automatic items from the live list immediately, even if disk writes fail.
+    ownNews = filtered.items;
+    if (!saveOwn()) {
+      autoNewsRetentionStatus = { lastRun: now, removed: autoRowsRemoved, localCleanupOk: false, remoteCleanup: 'local-write-failed' };
+      console.error('[auto-news-retention] expired posts are hidden in memory, but persistent deletion needs a writable data store');
+      return { ok: false, error: 'NEWS_SAVE_REFUSED', removed: autoRowsRemoved };
+    }
+  }
+
+  const keepFrom = now - KEEP_MS;
+  const beforeFeedRows = articles.length;
+  articles = articles.filter((item) => Number.isFinite(Number(item && item.ts)) && Number(item.ts) > keepFrom);
+  const feedRowsRemoved = beforeFeedRows - articles.length;
+  if (feedRowsRemoved) saveToDisk();
+
+  const local = scrubExpiredAutomaticNewsFiles(now);
+  let remoteCleanup = 'not-needed';
+  if (pendingRemoteAutoNewsCleanup && ghReady()) {
+    if (!cloudBootComplete) remoteCleanup = 'waiting-for-cloud-boot';
+    else {
+      const synced = await cloudSave(true);
+      remoteCleanup = synced ? 'synced' : 'pending';
+      if (synced) pendingRemoteAutoNewsCleanup = false;
+    }
+  } else if (!ghReady()) {
+    pendingRemoteAutoNewsCleanup = false;
+    remoteCleanup = 'no-remote-backup-configured';
+  }
+  const removed = autoRowsRemoved + local.removed + feedRowsRemoved;
+  autoNewsRetentionStatus = { lastRun: now, removed, localCleanupOk: local.ok, remoteCleanup };
+  if (removed || !local.ok || remoteCleanup === 'pending') {
+    console.log(`[auto-news-retention] 7-day cleanup: ${removed} item(s) removed; local=${local.ok ? 'ok' : 'pending'}; remote=${remoteCleanup}`);
+  }
+  return { ok: local.ok && remoteCleanup !== 'pending', removed, remoteCleanup, local };
 }
 function saveSettings(noCloud) {
   const ok = saveJson(SETTINGS_FILE, settings);
@@ -2227,11 +2307,28 @@ async function fetchFeedWithRetry(feed) {
     }
   }
 }
+function parseOfficialAutoFeed(xml, feed, fetchedAt = Date.now()) {
+  return autoNewsPublisher.parseOfficialFeedXml(xml, feed, fetchedAt);
+}
+
+async function fetchOfficialAutoFeed(feed) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const xml = await fetchUrl(feed.url, 5, { officialOnly: true });
+      return parseOfficialAutoFeed(xml, feed, Date.now());
+    } catch (error) {
+      const is429 = /429/.test(error.message);
+      if (attempt < 2) await sleep(is429 ? 5000 * (attempt + 1) : 1600);
+      else throw error;
+    }
+  }
+}
 
 async function refreshAll() {
   if (refreshing) return;
   refreshing = true;
   const started = Date.now();
+  const keepFrom = started - KEEP_MS;
   console.log(`[refresh] ${new Date().toISOString()} — ${FEEDS.length} feeds`);
 
   const results = await Promise.allSettled(FEEDS.map(async (feed, i) => {
@@ -2248,7 +2345,10 @@ async function refreshAll() {
     if (r.status === 'fulfilled') {
       const { items } = r.value;
       let fresh = 0;
-      for (const it of items) if (!byId.has(it.id)) { byId.set(it.id, it); fresh++; }
+      for (const it of items) {
+        if (!Number.isFinite(Number(it.ts)) || Number(it.ts) < keepFrom) continue;
+        if (!byId.has(it.id)) { byId.set(it.id, it); fresh++; }
+      }
       added += fresh;
       stats.push({ source: feed.source, category: feed.category, ok: true, count: items.length, fresh });
     } else {
@@ -2257,12 +2357,12 @@ async function refreshAll() {
     }
   });
 
-  // PURANI khabren bhi jod do — warna har refresh par sirf nayi 5 khabren bachti hain
-  const keepFrom = Date.now() - KEEP_MS;
+  // 7 din ke andar ki purani cached khabren jod do — older automatic items expire.
   for (const old of articles) {
     if (!byId.has(old.id) && old.ts > keepFrom) byId.set(old.id, old);
   }
-  articles = [...byId.values()].sort((a, b) => b.ts - a.ts).slice(0, MAX_ARTICLES);
+  articles = dedupeRssArticles([...byId.values()]).sort((a, b) => b.ts - a.ts).slice(0, MAX_ARTICLES);
+  wireCache = { at: 0, list: [] };
   lastUpdated = Date.now();
   feedStats = stats;
   saveToDisk();
@@ -2273,11 +2373,150 @@ async function refreshAll() {
   refreshing = false;
 }
 
+async function runAutoNewsCycle() {
+  if (autoPublishLockReason()) return { ok: false, disabled: true, error: 'AUTO_PUBLISH_NOT_READY', reason: autoPublishLockReason() };
+  if (!autoRssEnabled()) return { ok: false, disabled: true, error: 'AUTO_RSS_PUBLISH_DISABLED' };
+  if (!ownNewsSafeToWrite) return { ok: false, error: 'NEWS_STORE_UNSAFE' };
+  if (autoNewsRunPromise) return autoNewsRunPromise;
+  const cycleNow = Date.now();
+  const sourceApprovalStatus = healthSourceApprovalStatus();
+  const remainingPosts = autoNewsLimits.remainingPostsToday(ownNews, cycleNow, AUTO_RSS_MAX_POSTS_PER_DAY);
+  if (!remainingPosts) return { ok: true, published: 0, dailyLimitReached: true, status: autoNewsStatus() };
+  autoNewsRunPromise = (async () => {
+    const previousOwn = ownNews;
+    const previousState = autoNewsState;
+    try {
+      const result = await autoNewsPublisher.runCycle({
+        feeds: autoNewsFeeds(), state: autoNewsState, existingStories: ownNews, states: STATES,
+        maxPosts: Math.min(AUTO_RSS_MAX_POSTS_PER_RUN, remainingPosts), now: cycleNow,
+        fetchItems: fetchOfficialAutoFeed,
+        includeCandidate: (candidate, feed, item) => {
+          const sourceTs = Number(item && item.ts || 0);
+          const sourceText = `${item && item.title || ''} ${item && item.desc || ''}`;
+          const contentType = healthAiProvider.inferContentType(sourceText);
+          return candidate.category === 'sehat' && healthAiProvider.isHealthContent(sourceText) &&
+            healthSourceApprovals.isApprovedItem(sourceApprovalStatus, feed, item, contentType) &&
+            item && item.sourceDateMissing !== true && item.sourceDateInvalid !== true &&
+            sourceTs > 0 && sourceTs <= cycleNow && cycleNow - sourceTs <= healthAiProvider.MAX_SOURCE_AGE_MS &&
+            String(item.desc || '').trim().length >= 40;
+        }, 
+        createStory: async (candidate, feed, item) => {
+          const generated = await healthAiProvider.generateHealthArticle({ item, feed, candidate, now: cycleNow, env: process.env });
+          const desc = `${generated.body}\n\nयह सामान्य स्वास्थ्य सूचना है, व्यक्तिगत चिकित्सकीय सलाह या इलाज का विकल्प नहीं। पूरी जानकारी और संदर्भ के लिए मूल आधिकारिक स्रोत देखें।`;
+          const localized = await localizeStoryForReaders(generated.title, desc);
+          const publishedAt = Date.now();
+          const created = await makeOwnStory({
+            title: generated.title, desc,
+            category: 'sehat', state: candidate.state,
+            localized, allowUnclassified: true,
+          });
+          return {
+            ...created,
+            id: candidate.id,
+            link: candidate.sourceUrl,
+            source: candidate.source,
+            sourceUrl: candidate.sourceUrl,
+            sourcePublishedAt: generated.sourcePublishedAt,
+            aiEvidenceQuotes: generated.evidenceQuotes,
+            ts: publishedAt,
+            auto: true,
+            autoRss: true,
+            autoAi: true,
+            autoContentType: generated.contentType,
+            autoFeedId: candidate.autoFeedId,
+            autoSourceName: candidate.source,
+            autoSourceKey: candidate.autoSourceKey,
+            sourceDateMissing: false,
+            autoPublishedAt: publishedAt,
+          };
+        },
+      });
+      const postCycleLockReason = autoPublishLockReason();
+      if (postCycleLockReason) return { ok: false, disabled: true, error: 'AUTO_PUBLISH_NOT_READY', reason: postCycleLockReason, published: 0 };
+      if (!autoRssEnabled()) return { ok: false, disabled: true, error: 'AUTO_RSS_PUBLISH_DISABLED', published: 0 };
+      ownNews = [...result.posts, ...ownNews];
+      ownNews.sort((a, b) => Number(b.ts || 0) - Number(a.ts || 0));
+      autoNewsState = result.state;
+      // Automatic story bodies must live on a persistent DATA_DIR for their 7-day
+      // public lifetime; the remote backup intentionally stores only manual stories.
+      if (!saveOwn()) {
+        ownNews = previousOwn;
+        autoNewsState = previousState;
+        return { ok: false, error: 'NEWS_SAVE_REFUSED', stats: result.stats, published: 0 };
+      }
+      console.log(`[auto-news] checked ${result.stats.length} official feed(s); ${result.posts.length} new post(s); ${result.failedFeeds} feed failure(s)`);
+      return { ok: result.successfulFeeds > 0, published: result.posts.length, stats: result.stats, status: autoNewsStatus() };
+    } catch (error) {
+      ownNews = previousOwn;
+      autoNewsState = previousState;
+      console.error(`[auto-news] cycle failed: ${error.message}`);
+      return { ok: false, error: String(error.message || error).slice(0, 200), published: 0 };
+    } finally {
+      autoNewsRunPromise = null;
+    }
+  })();
+  return autoNewsRunPromise;
+}
+function autoNewsStatus() {
+  const activeOwnNews = autoNewsRetention.filterExpiredAutomaticNews(ownNews).items;
+  const todayCount = autoNewsLimits.countPublishedToday(activeOwnNews, Date.now());
+  const sourceMapStatus = healthSourceApprovalStatus();
+  const lockReason = autoPublishLockReason();
+  return {
+    enabled: autoRssEnabled(),
+    autoPublishHardDisabled: !!lockReason,
+    aiContentGeneratorReady: healthAiProvider.isReady(process.env),
+    sourceMapApprovalAttested: AUTO_RSS_SOURCE_MAP_APPROVED,
+    sourceMapApproved: AUTO_RSS_SOURCE_MAP_APPROVED && sourceMapStatus.ready,
+    sourceApprovalManifestReady: sourceMapStatus.ready,
+    approvedFeedCount: sourceMapStatus.approvals.length,
+    missingApprovalFeedIds: sourceMapStatus.missingFeedIds,
+    sourceApprovalErrors: sourceMapStatus.errors,
+    autoPublishLockReason: lockReason,
+    legacyTemplatesEnabled: AUTO_NEWS_ENABLED,
+    retentionDays: autoNewsRetention.AUTO_NEWS_RETENTION_MS / (24 * 60 * 60 * 1000),
+    manualStoriesExpire: false,
+    retentionStatus: autoNewsRetentionStatus,
+    todayPublished: todayCount,
+    maxPostsPerDay: AUTO_RSS_MAX_POSTS_PER_DAY,
+    remainingPostsToday: Math.max(0, AUTO_RSS_MAX_POSTS_PER_DAY - todayCount),
+    dailyLimitReached: todayCount >= AUTO_RSS_MAX_POSTS_PER_DAY,
+    storedStories: activeOwnNews.length,
+    feedCount: autoNewsFeeds().length,
+    defaultFeedCount: autoNewsPublisher.DEFAULT_FEEDS.length,
+    customFeedCount: extraAutoNewsFeeds.length,
+    feeds: autoNewsFeeds().map((feed) => ({ id: feed.id, label: feed.label, url: feed.url, category: feed.category, state: feed.state || '' })),
+    lastRunAt: autoNewsState.lastRunAt || 0,
+    lastSuccessAt: autoNewsState.lastSuccessAt || 0,
+    lastPublishedAt: autoNewsState.lastPublishedAt || 0,
+    lastPublishedCount: autoNewsState.lastPublishedCount || 0,
+    lastError: autoNewsState.lastError || '',
+    lastItemErrors: autoNewsFeeds().map((feed) => {
+      const feedState = autoNewsState.feeds && autoNewsState.feeds[feed.id];
+      return feedState && feedState.lastItemError ? {
+        id: feed.id, label: feed.label, error: String(feedState.lastItemError).slice(0, 140), at: Number(feedState.lastItemErrorAt) || 0,
+      } : null;
+    }).filter(Boolean),
+    dataWriteSafe: ownNewsSafeToWrite,
+    sourcesWriteSafe: autoNewsSourcesSafeToWrite,
+    persistentStorageAttested: persistentStorageAttested(),
+    privateRemoteBackupConfigured: privateRemoteBackupConfigured(),
+    remoteBackupReady: cloudBootComplete && cloudBootHealthy,
+    remoteBackupStatus: cloudLoadStatus,
+    remoteHistoryPurged: false,
+    remoteHistoryNote: 'Current backup payload omits bot bodies; Git commit history is not rewritten or purged by this app.',
+    durableStorageReady: durableAutoNewsStorageReady(),
+    fallbackBehavior: 'wait-for-verified-source',
+    pollMinutes: AUTO_RSS_POLL_MS / 60000,
+    maxPostsPerRun: AUTO_RSS_MAX_POSTS_PER_RUN,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Combined list: apni khabren pehle
 // ---------------------------------------------------------------------------
 function allArticles() {
-  const own = ownNews
+  const own = autoNewsRetention.filterExpiredAutomaticNews(ownNews).items
     .filter((a) => !a.hidden)
     .map((a) => ({ ...a, own: true }))
     .sort((x, y) => y.ts - x.ts);
@@ -2648,7 +2887,7 @@ function stripSourceTags(title) {
   // title ke aakhir me laga source ka naam hatao: "khabar - Aaj Tak"
   const NAMES = 'Aaj Tak|NDTV|BBC[^|,]*|Amar Ujala|Times of India|Google News|Zee News|ABP News|News18|Hindustan|Dainik Jagran|Navbharat Times|Live Hindustan|Firstpost|The Hindu|Indian Express';
   return String(title || '')
-    .replace(new RegExp('\\s*[-\u2013\u2014|]\\s*(' + NAMES + ')\\s*$', 'i'), '')
+    .replace(new RegExp('\s*[-\u2013\u2014|]\s*(' + NAMES + ')\s*$', 'i'), '')
     .trim();
 }
 
@@ -2988,13 +3227,15 @@ function articlePage(a) {
   a = sanitizeArticle(a);
   const adRenderContext = createAdRenderContext(['top', 'inArticle', 'bottom']);
   const url = `${SITE_URL}/news/${encodeURIComponent(a.id)}`;
-  // RSS khabren = duplicate content -> noindex. Sirf apni khabren index hongi.
-  const robotsMeta = a.own ? 'index,follow' : 'noindex,follow';
+  // Auto-syndicated official notices are source-linked but stay noindex until editorially reviewed.
+  const robotsMeta = a.own && !a.autoRss ? 'index,follow' : 'noindex,follow';
   const img = a.image ? (a.image.startsWith('/media/') ? `${SITE_URL}${a.image}` : `${SITE_URL}/imgproxy?u=${encodeURIComponent(a.image)}`) : `${SITE_URL}/og.png`;
   const desc = (a.desc || a.title || '').slice(0, 160);
   const languages = articleLanguageEntries(a);
   const initialHtmlLang = languages[0]?.htmlLang || 'hi';
   const byline = BYLINES.includes(a.byline) ? a.byline : 'News Uddan Team';
+  const sourceName = cleanText(a.sourceName || 'RSS स्रोत').slice(0, 100);
+  const creditedAuthor = a.wire ? sourceName : byline;
   const locationLabel = articleLocationLabel(a);
   const videoHtml = renderArticleVideo(a, img);
   const ld = {
@@ -3004,7 +3245,7 @@ function articlePage(a) {
     image: [img],
     datePublished: new Date(a.ts).toISOString(),
     dateModified: new Date(a.ts).toISOString(),
-    author: { '@type': 'Organization', name: byline },
+    author: { '@type': 'Organization', name: creditedAuthor },
     inLanguage: languages.map((x) => x.htmlLang),
     publisher: { '@type': 'Organization', name: SITE_NAME, logo: { '@type': 'ImageObject', url: `${SITE_URL}/og.png` } },
     mainEntityOfPage: { '@type': 'WebPage', '@id': url },
@@ -3098,7 +3339,7 @@ ${settings.adsenseClient ? `<meta name="google-adsense-account" content="${esc(s
     <div class="body">
       <span class="pill${a.own ? ' own' : ''}">${a.own ? 'आपकी खबर' : esc(categoryLabels(a) || CATEGORIES[a.category]?.label || 'खबर')}</span>
       <h1 id="articleHeadline">${esc(a.title)}</h1>
-      <div class="meta">रिपोर्ट: <b>${esc(byline)}</b>${locationLabel ? ` · ${esc(locationLabel)}` : ''} · ${new Date(a.ts).toLocaleString('hi-IN', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' })}${a.sourceUrl ? `<br><a href="${esc(a.sourceUrl)}" target="_blank" rel="noopener nofollow">स्रोत / संदर्भ लिंक ↗</a>` : ''}</div>
+      <div class="meta">${a.wire ? `मूल RSS स्रोत: <b>${esc(sourceName)}</b>` : `रिपोर्ट: <b>${esc(byline)}</b>`}${locationLabel ? ` · ${esc(locationLabel)}` : ''} · ${new Date(a.ts).toLocaleString('hi-IN', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' })}${a.sourceUrl ? `<br><a href="${esc(a.sourceUrl)}" target="_blank" rel="noopener nofollow">${a.wire ? 'मूल खबर पढ़ें ↗' : 'स्रोत / संदर्भ लिंक ↗'}</a>` : ''}</div>
       ${moneySlot('inArticle', adRenderContext)}
       ${videoHtml}
       ${languages.length > 1 ? `<div class="language-switch" role="tablist" aria-label="भाषा चुनें">${languages.map((l, i) => `<button type="button" class="${i === 0 ? 'active' : ''}" data-lang-button="${l.id}" data-title="${esc(l.title)}" data-html-lang="${l.htmlLang}" role="tab" aria-selected="${i === 0 ? 'true' : 'false'}">${l.label}</button>`).join('')}</div>` : ''}
@@ -3109,11 +3350,18 @@ ${settings.adsenseClient ? `<meta name="google-adsense-account" content="${esc(s
       </div>
       <div style="margin:18px 0 6px">${moneySlot('bottom', adRenderContext)}</div>
       <a class="cta" href="/">📰 और खबरें पढ़ें — News Uddan</a>
-      ${a.own
-        ? `<p class="src">यह सामग्री <b>${esc(SITE_NAME)}</b> पर प्रकाशित है। रिपोर्टिंग बायलाइन ऊपर दी गई है।</p>`
-        : (settings.hideExternal !== '0'
-            ? `<p class="src">यह खबर <b>${esc(SITE_NAME)}</b> पर पढ़ रहे हैं — और खबरें भी यहीं देखें।</p>`
-            : `<p class="src">यह खबर ${esc(SITE_NAME)} पर संक्षेप में पढ़ रहे हैं${a.link && a.link !== '#' ? ` — <a href="${esc(a.link)}" target="_blank" rel="noopener nofollow">मूल खबर यहां पढ़ें ↗</a>` : ''}</p>`)}
+      ${a.own && a.autoRss && a.sourceUrl
+        ? `<p class="src">${a.autoAi
+            ? `यह स्वास्थ्य लेख AI की मदद से <b>${esc(a.autoSourceName || 'आधिकारिक स्रोत')}</b> के RSS शीर्षक और विवरण के आधार पर तैयार किया गया संक्षिप्त सारांश है; इसकी स्वतंत्र मानवीय तथ्य-जांच नहीं हुई है। ${a.sourcePublishedAt ? `मूल स्रोत की प्रकाशन तारीख: ${esc(a.sourcePublishedAt)}। ` : ''}इसे News Uddan का स्वतंत्र रिपोर्टिंग दावा या व्यक्तिगत चिकित्सकीय सलाह न समझें। `
+            : `यह स्वचालित, संक्षिप्त सरकारी सूचना <b>${esc(a.autoSourceName || 'सरकारी स्रोत')}</b> की RSS सूची से ली गई है; इसे News Uddan का स्वतंत्र रिपोर्टिंग दावा न समझें। ${a.sourceDateMissing ? 'RSS में मूल प्रकाशन तारीख नहीं दी गई थी; पेज पर दिखा समय feed में पहली बार देखे जाने का है। ' : ''}`}
+          पूरी सूचना और किसी भी पात्रता, राशि, तारीख या प्रक्रिया की पुष्टि के लिए <a href="${esc(a.sourceUrl)}" target="_blank" rel="noopener nofollow">मूल सरकारी स्रोत देखें ↗</a>।</p>`
+        : (a.wire
+            ? `<p class="src">यह शीर्षक और छोटा RSS विवरण <b>${esc(sourceName)}</b> के feed से दिखाया गया है; इसमें अलग से कोई तथ्य नहीं जोड़ा गया। पूरी खबर मूल प्रकाशक की वेबसाइट पर पढ़ें। ${a.sourceUrl ? `<a href="${esc(a.sourceUrl)}" target="_blank" rel="noopener nofollow">मूल प्रकाशक पर पूरी खबर ↗</a>` : ''}</p>`
+            : (a.own
+                ? `<p class="src">यह सामग्री <b>${esc(SITE_NAME)}</b> पर प्रकाशित है। रिपोर्टिंग बायलाइन ऊपर दी गई है।</p>`
+                : (settings.hideExternal !== '0'
+                    ? `<p class="src">यह खबर <b>${esc(SITE_NAME)}</b> पर पढ़ रहे हैं — और खबरें भी यहीं देखें।</p>`
+                    : `<p class="src">यह खबर ${esc(SITE_NAME)} पर संक्षेप में पढ़ रहे हैं${a.link && a.link !== '#' ? ` — <a href="${esc(a.link)}" target="_blank" rel="noopener nofollow">मूल खबर यहां पढ़ें ↗</a>` : ''}</p>`)))}
     </div>
   </article>
 </div></main>
@@ -3181,9 +3429,9 @@ const ABOUT_HTML = infoPage('हमारे बारे में', `
 <h1>News Uddan — खबरों की उड़ान</h1>
 <p><b>News Uddan</b> एक हिंदी न्यूज़ एग्रीगेटर है जो लखनऊ, उत्तर प्रदेश से चलाया जाता है। हमारा मकसद है — ताज़ा और भरोसेमंद खबरें एक ही जगह, आसान भाषा में।</p>
 <h2>खबरें कहाँ से आती हैं</h2>
-<p>हम India के प्रमुख न्यूज़ स्रोतों (Google News, NDTV India, BBC Hindi, Aaj Tak, Amar Ujala, Times of India) से खबरें इकट्ठा करते हैं। हर खबर के साथ स्रोत का नाम और मूल लिंक दिया जाता है। पूरी खबर पढ़ने के लिए आप मूल वेबसाइट पर जाते हैं।</p>
+<p>हम Google News के हिंदी RSS, NDTV India, BBC Hindi, Aaj Tak, Amar Ujala, The Hindu BusinessLine, Sportstar और The Hindu सहित स्रोतों के RSS feeds से headlines लेते हैं। हर RSS brief पर publisher का नाम और मूल खबर का लिंक दिखता है; पूरी खबर मूल वेबसाइट पर पढ़ें। लखनऊ और उत्तर प्रदेश की खबरों के लिए हिंदी RSS search feeds भी शामिल हैं।</p>
 <h2>कॉपीराइट</h2>
-<p>सभी खबरों का कॉपीराइट उनके मूल प्रकाशकों के पास है। हम केवल हेडलाइन और छोटा सारांश दिखाते हैं, साथ में स्रोत का लिंक देते हैं। अगर आपको लगता है कि किसी सामग्री से आपका कॉपीराइट प्रभावित हुआ है, तो हमें ईमेल करें — हम 48 घंटे में हटा देंगे।</p>
+<p>बाहरी खबरों का कॉपीराइट उनके मूल प्रकाशकों के पास है। यहाँ RSS में उपलब्ध headline और अधिकतम 160 अक्षरों का विवरण दिखता है; RSS उपलब्ध होने का अर्थ किसी सामग्री के पुनर्प्रकाशन की अनुमति का दावा नहीं है। अधिकार-संबंधी अनुरोध के लिए ईमेल करें; हम समीक्षा करके आवश्यक कार्रवाई करेंगे।</p>
 <h2>संपर्क</h2>
 <p>ईमेल: <b>${emailHtml()}</b><br>स्थान: लखनऊ, उत्तर प्रदेश, भारत</p>
 `);
@@ -3193,11 +3441,8 @@ const DMCA_HTML = infoPage('कॉपीराइट / DMCA', `
 <p>अंतिम अपडेट: ${new Date().toLocaleDateString('hi-IN')}</p>
 
 <h2>हमारी नीति</h2>
-<p><b>News Uddan</b> किसी भी खबर का पूरा टेक्स्ट कॉपी नहीं करता। हम केवल:</p>
-<p>• खबर का <b>शीर्षक</b> (हेडलाइन) दिखाते हैं<br>
-• <b>160 अक्षरों तक का छोटा सारांश</b> (fair-use snippet)<br>
-• <b>मूल स्रोत का नाम और लिंक</b> देते हैं — ताकि पाठक पूरी खबर वहीं पढ़ें</p>
-<p>पूरी खबर हमेशा मूल प्रकाशक की वेबसाइट पर पढ़ी जा सकती है। हम उनकी वेबसाइट पर कोई ट्रैफिक रोकते नहीं, बल्कि भेजते हैं।</p>
+<p><b>News Uddan</b> बाहरी RSS खबरों के लिए उपलब्ध feed item का शीर्षक और छोटा विवरण (अधिकतम 160 अक्षर) दिखाता है; पूरा लेख कॉपी नहीं करता। Publisher का नाम और मूल लिंक भी दिया जाता है। RSS feed उपलब्ध होना पुनर्प्रकाशन-अधिकार की गारंटी नहीं है; rights-holder का अनुरोध मिलने पर सामग्री की समीक्षा की जाएगी।</p>
+<p>पाठक मूल प्रकाशक की वेबसाइट पर पूरी खबर पढ़ सकते हैं।
 
 <h2>अगर आप कॉपीराइट होल्डर हैं</h2>
 <p>अगर आपको लगता है कि हमारी साइट पर आपकी सामग्री का अनुचित उपयोग हुआ है, तो हमें ईमेल करें:</p>
@@ -3256,22 +3501,31 @@ ${err ? `<div class="e">${esc(err)}</div>` : ''}
 }
 
 function adminPage(editId = '') {
-  const own = ownNews.slice().sort((a, b) => b.ts - a.ts);
-  const editing = editId ? ownNews.find((a) => String(a.id) === String(editId)) || null : null;
+  const own = autoNewsRetention.filterExpiredAutomaticNews(ownNews).items.sort((a, b) => b.ts - a.ts);
+  const editing = editId ? own.find((a) => String(a.id) === String(editId)) || null : null;
+  const manualBackupCount = own.filter((item) => !autoNewsRetention.isAutomaticNews(item)).length;
+  const autoStatus = autoNewsStatus();
+  const autoFeedRows = autoStatus.feeds.map((feed) => {
+    const stateName = STATES.find((s) => s[0] === feed.state);
+    return `<tr><td><b>${esc(feed.label)}</b><div class="hint">${esc(feed.url)}</div></td><td>${esc(stateName ? stateName[1] : (feed.state ? 'State tagged' : 'News/Schemes'))}</td><td>${esc(CATEGORIES[feed.category]?.label || feed.category)}</td></tr>`;
+  }).join('');
   const trendMap = new Map(trendingList(200).map((a, i) => [a.id, { rank: i + 1, score: a.trendScore }]));
   const rows = own.map((a) => { const t = trendMap.get(a.id); const searchable = [a.title,a.desc,categoryLabels(a),a.state,a.district,a.locality].filter(Boolean).join(' '); const palette = [['#d92027','#f46b45'],['#1e3c72','#2a5298'],['#134e5e','#71b280'],['#42275a','#734b6d']]; const seed = parseInt(hashId(String(a.id || a.title || 'news')),36) || 0; const colors = palette[seed % palette.length]; const fallback = `<div aria-label="${esc(categoryLabels(a) || 'खबर')} thumbnail" style="width:52px;height:38px;border-radius:6px;background:linear-gradient(135deg,${colors[0]},${colors[1]});display:grid;place-items:center;color:#fff;font-size:10px;font-weight:800">📰</div>`; return `
     <tr data-search="${esc(searchable)}">
       <td>${a.image ? `<img src="${esc(publicImageUrl(a.image))}" onerror="this.style.display='none'" style="width:52px;height:38px;object-fit:cover;border-radius:6px">` : fallback}</td>
-      <td><b>${esc(a.title)}</b><div style="color:#6b7280;font-size:12px">${new Date(a.ts).toLocaleString('hi-IN')}</div></td>
+      <td><b>${esc(a.title)}</b>${a.hidden ? '<div style="color:#b91c1c;font-size:12px;font-weight:700">🗄️ छिपाई गई / archive</div>' : ''}<div style="color:#6b7280;font-size:12px">${new Date(a.ts).toLocaleString('hi-IN')}</div></td>
       <td>${esc(categoryLabels(a) || CATEGORIES[a.category]?.label || a.category)}</td>
       <td>${t ? `<span class="mini" style="background:#fff1f0;color:#d92027;border-color:#ffd7d2">🔥 ${t.rank}</span> <span style="color:#6b7280;font-size:11px">${t.score}</span>` : '<span style="color:#9aa3b2;font-size:12px">—</span>'}</td>
       <td style="white-space:nowrap">
         <a class="mini" href="/admin?edit=${encodeURIComponent(a.id)}#storyForm">✏️ Edit</a>
-        <a class="mini" href="/news/${encodeURIComponent(a.id)}" target="_blank" rel="noopener">देखें</a>
+        ${a.hidden ? '<span class="mini" style="color:#b91c1c">Public से छिपी</span>' : `<a class="mini" href="/news/${encodeURIComponent(a.id)}" target="_blank" rel="noopener">देखें</a>`}
         <form method="POST" action="/admin/pin" style="display:inline">
           <input type="hidden" name="id" value="${esc(a.id)}">
           <button class="mini" title="Home par sabse upar dikhao">${settings.pinnedId === a.id ? '📌 पिन है' : '📌 पिन'}</button>
         </form>
+        ${a.hidden
+          ? `<form method="POST" action="/admin/restore-story" style="display:inline"><input type="hidden" name="id" value="${esc(a.id)}"><button class="mini" style="color:#0f766e" title="इस खबर को फिर प्रकाशित करें">↩️ Restore</button></form>`
+          : `<form method="POST" action="/admin/delete" style="display:inline" onsubmit="return confirm('इस चुनी हुई खबर को वेबसाइट से छिपाकर archive करें? कोई खबर स्थायी रूप से delete नहीं होगी।')"><input type="hidden" name="id" value="${esc(a.id)}"><button class="mini" style="color:#b91c1c;border-color:#fecaca" title="चुनी हुई खबर archive/छिपाएं">🗑️ Delete</button></form>`}
       </td>
     </tr>`; }).join('');
 
@@ -3350,7 +3604,7 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
     <div class="k"><div class="l">आज के विज़िटर</div><div class="n">${stats.today.visitors}</div><div class="s">${stats.today.views} page views</div></div>
     <div class="k"><div class="l">30 दिन विज़िटर</div><div class="n">${stats.totals.visitors}</div><div class="s">${stats.totals.views} views</div></div>
     <div class="k"><div class="l">कुल (all time)</div><div class="n">${stats.allTimeViews}</div><div class="s">page views</div></div>
-    <div class="k"><div class="l">आपकी खबरें</div><div class="n">${ownNews.length}</div><div class="s">published</div></div>
+    <div class="k"><div class="l">आपकी खबरें</div><div class="n">${own.length}</div><div class="s">published · 7-day auto retention</div></div>
   </div>
 
   <div class="card">
@@ -3369,27 +3623,39 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
     </div>
   </div>
 
-  <div class="card" style="background:#f5f9ff;border-color:#cfe0ff">
-    <h2><span class="b"></span>🤖 रोज़ 8 prewritten लेख (template auto-pilot)</h2>
+  <div class="card" style="background:#f5f9ff;border-color:#cfe0ff" id="autoNewsPanel">
+    <h2><span class="b"></span>🗞️ AI health news — source approval pending (fixed templates बंद)</h2>
     <div style="font-size:13.5px;line-height:1.8;color:#33414a;margin-bottom:10px">
-      ${!AUTO_NEWS_ENABLED || settings.autoNews === '0'
-        ? '⏸️ ऑटो-पब्लिश बंद है; Environment में AUTO_NEWS_ENABLED=1 या AUTO_NEWS_FORCE_ON=1 और Admin setting चालू रखें।'
-        : `✅ <b>चालू</b> — आठ पहले से लिखे evergreen/template लेख schedule पर publish होंगे; ये verified ताज़ा headlines नहीं हैं।<br>
-           आज अब तक: <b>${autoToday().filter((x) => x.published).length} / 8</b> template लेख publish`}
+      ${autoStatus.autoPublishHardDisabled ? `🔒 AI auto-publish requested है, लेकिन prerequisites तैयार नहीं हैं (${esc(autoStatus.autoPublishLockReason)}); अभी कोई RSS item public post नहीं होगा।` : autoStatus.enabled ? '✅ Approved-source health autopost चालू है।' : '⏸️ Approved-source health autopost अभी बंद है।'}
+      आज प्रकाशित RSS posts: <b>${autoStatus.todayPublished}/${autoStatus.maxPostsPerDay}</b> · Official feeds: <b>${autoStatus.feedCount}</b> (${autoStatus.customFeedCount} custom)
+      · हर ${autoStatus.pollMinutes} मिनट में check · प्रति run अधिकतम ${autoStatus.maxPostsPerRun}।<br>
+      पिछला check: <b>${autoStatus.lastRunAt ? new Date(autoStatus.lastRunAt).toLocaleString('hi-IN') : 'अभी नहीं चला'}</b>
+      ${autoStatus.lastPublishedAt ? ` · पिछली नई post: <b>${new Date(autoStatus.lastPublishedAt).toLocaleString('hi-IN')}</b>` : ''}<br>
+      ${autoStatus.lastError ? `<span style="color:#b91c1c">⚠️ ${esc(autoStatus.lastError)}</span><br>` : ''}
+      ${autoStatus.lastItemErrors.length ? `<span style="color:#9a3412">AI/source item held (not published): ${autoStatus.lastItemErrors.map((row) => `${esc(row.label)} — ${esc(row.error)}`).join(' · ')}</span><br>` : ''}
+      ${autoStatus.dataWriteSafe ? '' : '<b style="color:#b91c1c">Own-news storage unsafe है; automatic publishing रोक दी गई है। पहले recovery ठीक करें।</b><br>'}
+      ${autoStatus.durableStorageReady ? '' : '<b style="color:#b91c1c">महत्वपूर्ण:</b> 7-दिन की auto-news retention के लिए persistent DATA_DIR verify नहीं है। इसलिए autopost रुका है। GitHub backup manual posts रख सकता है, लेकिन auto-story bodies को 7 दिन बाद मिटाने की शर्त के कारण वे वहाँ backup नहीं होंगे।'}
+      <div class="hint" style="margin-top:6px;color:#9a3412"><b>Remote-history चेतावनी:</b> current GitHub backup में bot story body नहीं जाती, लेकिन पुराने Git commits/historical remote copies को यह app delete नहीं कर सकती। इसलिए “7 दिन बाद कहीं archive न रहे” की पुष्टि अलग से करनी होगी।</div>
+      <div class="hint" style="margin-top:6px">AI लेख केवल नए, ताज़ा और exact-host-approved official RSS शीर्षक/विवरण से बनेगा; पुराने templates, unsourced evergreen claims या stale/undated items publish नहीं होंगे। Code semantic fact-check की गारंटी नहीं दे सकता—इसलिए सार्वजनिक लेख पर AI summary और बिना स्वतंत्र human fact-check का स्पष्ट लेबल दिखेगा। 36-territory source draft अभी approved नहीं है; प्रत्येक feed के reuse terms और item hosts की अलग समीक्षा आवश्यक है।</div>
     </div>
-    <table style="font-size:13px">
-      <tr><th>वक्त</th><th>खबर</th><th>कैटेगरी</th><th>स्थिति</th></tr>
-      ${autoToday().map((x) => `<tr>
-        <td style="white-space:nowrap"><b>${x.label}</b></td>
-        <td>${esc(x.title.slice(0, 46))}…</td>
-        <td>${esc(CATEGORIES[x.cat]?.label || x.cat)}</td>
-        <td>${x.published ? '<span style="color:#0f766e;font-weight:800">✅ पब्लिश</span>' : (x.due ? '<span style="color:#b45309">⏳ बाकी</span>' : '<span style="color:#9aa3b2">🕒 आने वाला</span>')}</td>
-      </tr>`).join('')}
+    <table style="font-size:13px;margin-bottom:12px">
+      <tr><th>Configured official source</th><th>State/topic</th><th>Category</th></tr>
+      ${autoFeedRows || '<tr><td colspan="3">कोई official feed configured नहीं है।</td></tr>'}
     </table>
-    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
-      <a class="btn" href="/admin/autofill" style="background:#2f6fed;color:#fff;text-decoration:none;width:auto;padding:11px 18px;display:inline-block">⚡ जो वक्त आ चुका है, अभी पब्लिश करो</a>
-      <a class="btn" href="/admin/auto" style="background:#0f766e;color:#fff;text-decoration:none;width:auto;padding:11px 18px;display:inline-block">🔄 स्थिति देखो (JSON)</a>
-    </div>
+    ${autoStatus.autoPublishHardDisabled ? '<span class="mini" style="margin:0 8px 12px 0">🔒 Prerequisites pending; auto-publish locked</span>' : AUTO_RSS_PUBLISH_ENV_ENABLED ? '<span class="mini" style="margin:0 8px 12px 0">Environment से चालू</span>' : `<form method="POST" action="/admin/auto/toggle" style="display:inline-block;margin:0 8px 12px 0"><input type="hidden" name="enabled" value="${autoStatus.enabled ? '0' : '1'}"><button class="btn" type="submit" style="background:${autoStatus.enabled ? '#b91c1c' : '#0f766e'};color:#fff;width:auto;padding:11px 18px">${autoStatus.enabled ? '⏸️ Autopost रोकें' : '▶️ Source autopost चालू करें'}</button></form>`}
+    ${autoStatus.autoPublishHardDisabled ? '<span class="hint" style="display:block;margin:0 0 12px">सभी AI-provider, exact source approval और persistent-storage prerequisites तैयार होने तक manual feed check/publish बंद हैं।</span>' : `<form method="POST" action="/admin/auto/run" style="display:inline-block;margin:0 8px 12px 0"><button class="btn" type="submit" style="background:#2f6fed;color:#fff;width:auto;padding:11px 18px"${autoStatus.enabled && autoStatus.durableStorageReady && autoStatus.dataWriteSafe ? '' : ' disabled title="Autopost चालू करें और durable storage ठीक करें"'}>🔄 अभी official feeds check करें</button></form>`}
+    <a class="btn" href="/admin/auto" style="background:#0f766e;color:#fff;text-decoration:none;width:auto;padding:11px 18px;display:inline-block;margin-bottom:12px">📊 Automation status JSON</a>
+    <form method="POST" action="/admin/auto/sources/add" style="border-top:1px solid #dce5f2;padding-top:14px">
+      <h3 style="margin:0 0 10px;font-size:14px">State/department का official RSS source जोड़ें</h3>
+      <div class="grid">
+        <div class="f"><label>Source का नाम</label><input name="label" maxlength="80" placeholder="जैसे: राज्य का सूचना विभाग" required></div>
+        <div class="f"><label>Official HTTPS RSS URL (.gov.in / .nic.in)</label><input name="url" type="url" placeholder="https://department.gov.in/feed.xml" required></div>
+        <div class="f"><label>राज्य (optional; title में न मिले तो blank छोड़ें)</label><select name="state">${stateSelectOptions('')}</select></div>
+        <div class="f"><label>Topic category</label><select name="category">${categoryOptions('rajya')}</select></div>
+      </div>
+      <button class="btn g" type="submit" style="width:auto">+ Official feed जोड़ें</button>
+      ${autoStatus.sourcesWriteSafe ? '' : '<span class="hint" style="color:#b91c1c">Source list unreadable है; save fail-closed है।</span>'}
+    </form>
   </div>
 
   ${adminEnhancements.renderStoryForm({ article: editing, categories: CATEGORIES, states: STATES, esc })}
@@ -3419,7 +3685,7 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
     <h2><span class="b"></span>${ghReady() ? '☁️ Private backup configured (privacy check required)' : '💾 Private GitHub backup बंद है'}</h2>
     <div style="font-size:13.5px;line-height:1.85;color:#33414a">
       ${ghReady()
-        ? `✅ Private GitHub backup configured for <b>${ownNews.length}</b> खबरें और settings. Repository privacy is verified before each read/write; public repos are blocked.<br>
+        ? `✅ Private GitHub backup configured for <b>${manualBackupCount}</b> manual खबरें और settings; auto-post bodies backup में नहीं जातीं. Repository privacy is verified before each read/write; public repos are blocked.<br>
            🕒 पिछला बैकअप: <b>${settings.lastBackup ? new Date(settings.lastBackup).toLocaleString('hi-IN') : 'पहला बैकअप बाकी'}</b>${settings.lastBackupOk ? ' · ' + esc(settings.lastBackupOk) : ''}<br>
            🔄 साइट रीस्टार्ट होने पर खबरें <b>अपने आप वापस</b> आ जाती हैं — बटन दबाने की ज़रूरत नहीं।<br>
            ${settings.lastBackupErr ? `<span style="color:#b91c1c">⚠️ पिछली गड़बड़: ${esc(settings.lastBackupErr)}</span>` : '<span style="color:#0f766e">कोई गड़बड़ नहीं</span>'}`
@@ -3434,7 +3700,7 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
       इस download में खबरें, settings और analytics हो सकते हैं। इसे निजी device पर रखें—chat या public repo में upload न करें। Persistent disk/backup की पुष्टि के लिए अपने hosting plan और DATA_DIR mount को अलग से जाँचें।
     </div>
     <div style="display:flex;gap:9px;flex-wrap:wrap;margin-bottom:13px">
-      <a class="btn" href="/admin/backup" style="background:#0f766e;text-decoration:none;display:inline-block;width:auto;padding:12px 20px">⬇️ बैकअप डाउनलोड करें (${ownNews.length} खबरें)</a>
+      <a class="btn" href="/admin/backup" style="background:#0f766e;text-decoration:none;display:inline-block;width:auto;padding:12px 20px">⬇️ बैकअप डाउनलोड करें (${manualBackupCount} manual खबरें)</a>
     </div>
     <div style="margin:14px 0 6px;padding:13px;background:#fff;border:1px solid #ffe0b3;border-radius:11px">
       <div style="font-weight:800;font-size:14px;color:#7a4a00;margin-bottom:6px">☁️ ऑटो-बैकअप (GitHub पर) — बटन दबाने की ज़रूरत नहीं</div>
@@ -3466,8 +3732,8 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
   <div class="card" style="background:#f7fffb;border-color:#c9ecdd">
     <h2><span class="b"></span>⚡ आज का काम (5 मिनट में)</h2>
     <div style="font-size:13.5px;line-height:1.9;color:#33414a">
-      <b>1.</b> नई खबरें: <b>${ownNews.length}</b> प्रकाशित — इस build में scheduled auto-publish default बंद है।<br>
-      <b>2.</b> 📝 खबर तभी public होगी जब आप Admin से सेव करें या allowlisted Telegram से स्पष्ट <code>/publish</code> command दें।<br>
+      <b>1.</b> आपकी manually published खबरें auto-delete/refresh नहीं होंगी; bot posts 7 दिन बाद site, active store और local snapshots से हटती हैं। GitHub की पुरानी commit history स्वतः purge नहीं होती।<br>
+      <b>2.</b> 📝 नई manual खबर Admin से सेव करें या allowlisted Telegram से स्पष्ट <code>/publish</code> command दें। Source autopost अलग से OFF-by-default और durable-storage-gated है।<br>
       <b>3.</b> 💰 विज्ञापन: ${(settings.adTop || settings.adBottom || settings.adInArticle || settings.adSidebar || settings.houseAd) ? '<span style="color:#0f766e"><b>कोड सेट है</b> — ad network serving/approval इस पेज से verify नहीं होती</span>' : '<b style="color:#d92027">कोई placement code नहीं भरा</b> — provider से मिला पूरा ad-unit code भरें'}<br>
       <b>4.</b> 🌐 बाहर के लिंक: ${settings.hideExternal === '0' ? 'दिख रहे हैं' : '<span style="color:#0f766e">छिपे हुए — सब News Uddan पर खुलता है</span>'}
     </div>
@@ -3525,12 +3791,9 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
           <option value="1"${settings.autoBackup !== '0' ? ' selected' : ''}>चालू रखो (recommended)</option>
           <option value="0"${settings.autoBackup === '0' ? ' selected' : ''}>बंद रखो</option>
         </select></div>
-      <div class="f"><label>🤖 रोज़ 8 prewritten template लेख (auto-publish)</label>
-        <select name="autoNews">
-          <option value="1"${AUTO_NEWS_ENABLED && settings.autoNews !== '0' ? ' selected' : ''}${AUTO_NEWS_ENABLED ? '' : ' disabled'}>चालू — template लेख, verified current headlines नहीं</option>
-          <option value="0"${!AUTO_NEWS_ENABLED || settings.autoNews === '0' ? ' selected' : ''}>बंद</option>
-        </select>
-        <div class="hint">V3 में user request के अनुसार template autopilot default ON है (<code>AUTO_NEWS_FORCE_ON=1</code>)। पुरानी saved <code>autoNews=0</code> preference startup पर केवल memory में ON होती है; autopilot अपने-आप settings/ad file नहीं लिखता। इस running process में Admin से बंद किया जा सकता है; restart पर force-on फिर लागू होगा। ये verified current headlines नहीं हैं। Render Free sleep/ephemeral-data के कारण schedule या saved news की guarantee नहीं है।</div></div>
+      <div class="f"><label>🤖 पुराना 8-slot template auto-publisher</label>
+        <input type="hidden" name="autoNews" value="0">
+        <div class="hint"><b>बंद है।</b> ये fixed templates हर दिन नए ID के साथ दोहर सकते थे; अब इन्हें schedule/autofill से publish नहीं किया जाएगा। Saved articles/settings बरकरार हैं। नया RSS autopilot ऊपर अलग control से चलता है और केवल नई, deduplicated official-source items publish करता है।</div></div>
       <div class="f"><label>AdSense / ads.txt seller records</label>
         <textarea name="adsTxt" placeholder="${esc(DEFAULT_ADS_TXT)}">${esc(settings.adsTxt || '')}</textarea>
         <div class="hint">यह /ads.txt पर दिखेगा। AdSense seller record को अपने AdSense account में दिए गए record से मिलाएँ; Adsterra/दूसरे network के records उनके dashboard से अलग मिलते हैं।</div></div>
@@ -3580,8 +3843,9 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
 // Search and one-form direct thumbnail upload; article data is submitted only after upload succeeds.
 (function(){
   var qs=new URLSearchParams(location.search), alertBox=document.getElementById('formAlert');
-  var messages={missing:'शीर्षक और खबर का विवरण भरें।',category:'एक वैध कैटेगरी चुनें।',state:'एक वैध राज्य चुनें।',translations:'Hindi translation service configure नहीं है; गैर-हिंदी खबर publish नहीं हुई।',language:'भाषा पहचान नहीं हुई; provider configure करें या मूल भाषा में साफ़ text दें।',image:'Thumbnail URL/फाइल वैध नहीं है या यह build/photo route deploy नहीं हुआ।',save:'खबर सुरक्षित नहीं हुई; पुराना data बदला नहीं गया। Admin Readiness में Local/private data health देखें और hosting Logs में [store]/[save] error जाँचें; data files reset न करें।',settings:'Settings save नहीं हुईं; पुरानी values बदली नहीं गईं। Storage permissions/space जाँचें और जरूरत पर private backup से recover करें.',restore:'Restore पूरा नहीं हुआ; किसी store की earlier merge आंशिक रूप से बची हो सकती है। Readiness जाँचें और private backup सुरक्षित रखें.',analytics:'Analytics restore सुरक्षित नहीं हुई; मौजूदा analytics नहीं बदली गई।',"delete-disabled":'खबर हटाना बंद है; Edit का उपयोग करें।',"edit-missing":'यह खबर नहीं मिली; सूची से सही Edit चुनें।',"media-disabled":'Thumbnail storage चालू नहीं है।'};
-  var err=qs.get('err');if(err&&messages[err]&&alertBox){alertBox.textContent=messages[err];alertBox.style.display='block';}
+  var messages={missing:'शीर्षक और खबर का विवरण भरें।',category:'एक वैध कैटेगरी चुनें।',state:'एक वैध राज्य चुनें।',translations:'Hindi translation service configure नहीं है; गैर-हिंदी खबर publish नहीं हुई।',language:'भाषा पहचान नहीं हुई; provider configure करें या मूल भाषा में साफ़ text दें।',image:'Thumbnail URL/फाइल वैध नहीं है या यह build/photo route deploy नहीं हुआ।',save:'खबर सुरक्षित नहीं हुई; पुराना data बदला नहीं गया। Admin Readiness में Local/private data health देखें और hosting Logs में [store]/[save] error जाँचें; data files reset न करें।',settings:'Settings save नहीं हुईं; पुरानी values बदली नहीं गईं। Storage permissions/space जाँचें और जरूरत पर private backup से recover करें.',restore:'Restore पूरा नहीं हुआ; किसी store की earlier merge आंशिक रूप से बची हो सकती है। Readiness जाँचें और private backup सुरक्षित रखें.',analytics:'Analytics restore सुरक्षित नहीं हुई; मौजूदा analytics नहीं बदली गई।',"delete-disabled":'पुराना delete action बंद था। अब चुनी खबर को reversible archive/छिपा सकते हैं।',"edit-missing":'यह खबर नहीं मिली; सूची से सही Edit चुनें।',"story-missing":'यह खबर नहीं मिली; सूची से सही action चुनें।',"media-disabled":'Thumbnail storage चालू नहीं है。',"auto-off":'Source autopost बंद है। पहले RSS autopost चालू करें।',"auto-env":'RSS autopost Environment से नियंत्रित है; वही setting बदलें।',"auto-storage":'Automation रुकी: 7-दिन की retention के लिए persistent DATA_DIR जरूरी है; GitHub backup में auto-story body नहीं रखी जाती।',"auto-run":'Feed check publish नहीं हुआ। Admin status/Logs देखें; नया source item न हो तो कोई post नहीं बनती।',"source-config":'Source अस्वीकार हुआ। HTTPS .gov.in/.nic.in RSS URL, वैध राज्य और category दें।',"source-duplicate":'यह feed पहले से configured है।',"source-store":'Source list सुरक्षित नहीं हुई; पुराने sources नहीं बदले।',"auto-enabled":'Source-based RSS autopost चालू हुआ। पहली run feed की मौजूदा items को baseline मानेगी।',"auto-paused":'Source-based autopost pause हुआ। कोई saved news delete नहीं हुई。',"source-added":'Official feed जुड़ गया। अगली run में पुरानी items baseline होंगी; नई items ही post होंगी।',"archived":'चुनी खबर public site से छिपाई गई, लेकिन सुरक्षित archive में है; Restore दबाकर फिर प्रकाशित करें।',"restored":'चुनी खबर फिर public हुई।'};
+  var ok=qs.get('ok'),okMessage=ok==='auto-enabled'?messages['auto-enabled']:ok==='auto-paused'?messages['auto-paused']:ok==='source-added'?messages['source-added']:ok==='archived'?messages['archived']:ok==='restored'?messages['restored']:ok&&/^auto-run-/.test(ok)?'Official feeds check हुए; नई eligible items हों तो publish हुईं, नहीं तो system ने इंतज़ार किया.':'';
+  var err=qs.get('err');if(err&&messages[err]&&alertBox){alertBox.textContent=messages[err];alertBox.style.display='block';}else if(okMessage&&alertBox){alertBox.textContent=okMessage;alertBox.style.display='block';alertBox.style.background='#e7f7ef';alertBox.style.borderColor='#a7dcc0';alertBox.style.color='#0a6b3d';}
   if(qs.has('edit')){setTimeout(function(){var f=document.getElementById('storyForm');if(f)f.scrollIntoView({behavior:'smooth',block:'start'});},80);}
   var search=document.getElementById('ownNewsSearch');
   if(search)search.addEventListener('input',function(){
@@ -3592,6 +3856,10 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
   if(readiness)fetch('/api/admin/readiness',{cache:'no-store',credentials:'same-origin'}).then(function(r){if(!r.ok)throw new Error('status');return r.json();}).then(function(d){
     var tr=d.translationEnabled&&d.translationReady?'Hindi auto-translation: ready (original is kept).':'Hindi auto-translation: not configured; non-Hindi publish is blocked.';
     var data=d.dataWriteSafe?'Local/private data health: OK.':'Local/private data safety check failed; writes and backups are blocked. Recover/check storage first.';
+    var dp=d.dataPersistence||{};
+    var durability=dp.operatorAttested?'Persistent DATA_DIR is operator-attested (not independently verified).': 'WARNING: persistent DATA_DIR is not attested; automatic posts are paused so 7-day retention can be honored safely.';
+    var ar=d.automaticNewsRetention||{};
+    var retention='Bot posts expire after '+(ar.days||7)+' days; manual stories never expire or auto-refresh. Local cleanup '+(ar.localCleanupOk?'OK':'needs attention')+'; current remote payload cleanup '+(ar.remoteCleanup||'not reported')+'. GitHub commit history is not purged; old copies may remain.';
     var st=d.storage||{};
     var media=st.enabled?(st.provider==='cloudflare-r2'?'Thumbnail storage: R2 environment settings present · max '+Math.round((st.maxBytes||0)/1024/1024)+' MB/file · connection is checked during upload; free monthly usage is limited and overage may be billed.':st.ephemeral?'Thumbnail upload: ON · temporary local storage; files may disappear after restart/redeploy · max '+Math.round((st.maxBytes||0)/1024/1024)+' MB total.':'Media upload: ON · '+Math.round((st.freeBytes||0)/1024/1024)+' MB free · max '+Math.round((st.maxBytes||0)/1024/1024)+' MB.'):'Media upload: OFF · '+(st.reason||'storage is not configured');
     var tg=d.telegramConfigured?'Telegram: configuration flags present; webhook/bot reachability not verified.':'Telegram: OFF / credentials or allowlist not configured.';
@@ -3600,7 +3868,7 @@ td{padding:9px 6px;border-bottom:1px solid #f1f2f5;vertical-align:middle}
     var ads=d.ads||{};
     var adStatus=ads.placementConfigured?'Ad placement code saved; network serving/approval not verified.':'No placement code saved; add the complete unit code from your provider.';
     var sideAdStatus=ads.sidebarSource==='dedicated'?'Dedicated sidebar unit selected; actual serving is not verified.':ads.sidebarSource==='adMiddle'?'No dedicated sidebar unit; using the adMiddle fallback. A 250x250/300x250 unit is recommended.':ads.sidebarSource==='adMiddle-after-oversize'?'Sidebar unit is wider than 320px; using adMiddle fallback instead.':ads.sidebarSource==='house-too-wide'?'Sidebar and adMiddle code are wider than 320px; showing house-ad fallback.':'No compatible sidebar unit; showing house-ad fallback.';
-    readiness.textContent=data+' '+tr+' '+media+' '+tg+' '+video+' '+adStatus+' '+sideAdStatus;
+    readiness.textContent=data+' '+durability+' '+retention+' '+tr+' '+media+' '+tg+' '+video+' '+adStatus+' '+sideAdStatus;
   }).catch(function(){if(readiness)readiness.textContent='Readiness status unavailable; translation, media, Telegram and video remain fail-closed.';});
   var form=document.getElementById('storyEditorForm');
   if(!form)return;
@@ -3737,8 +4005,8 @@ ${items}
 }
 
 function sitemap() {
-  // Sirf apni (original) khabren + home. RSS khabren noindex hain isliye sitemap me nahi.
-  const list = ownNews.filter((a) => !a.hidden).slice(0, 500);
+  // Original editorial stories only; source-syndicated auto notices are marked noindex.
+  const list = ownNews.filter((a) => !a.hidden && !a.autoRss).slice(0, 500);
   const urls = [`<url><loc>${SITE_URL}/</loc><changefreq>hourly</changefreq><priority>1.0</priority></url>`];
   urls.push(`<url><loc>${SITE_URL}/about</loc><priority>0.5</priority></url>`);
   urls.push(`<url><loc>${SITE_URL}/contact</loc><priority>0.5</priority></url>`);
@@ -3825,9 +4093,12 @@ async function cloudSave(force = false) {
     if (!await verifyPrivateGitHubRepo(repoName)) return false;
     if (!ghReady() || String(settings.ghRepo || '').trim() !== repoName ||
         String(settings.ghPath || '').trim() !== contentPath || (!force && settings.autoBackup !== '1')) return false;
+    const backupManualNews = ownNews.filter((item) => !autoNewsRetention.isAutomaticNews(item));
     const payload = JSON.stringify({
       at: Date.now(),
-      ownNews,
+      ownNews: backupManualNews,
+      autoNewsState,
+      autoNewsSources: extraAutoNewsFeeds,
       settings: { ...settings, ghToken: '' },   // token kabhi backup me nahi jata
       analytics: { totalViews: analytics.totalViews, days: analytics.days, since: analytics.since },
     });
@@ -3844,9 +4115,11 @@ async function cloudSave(force = false) {
     const put = await ghRequest(pathName, { method: 'PUT', body: JSON.stringify(body) });
     if (!put.ok) throw new Error('GitHub ' + put.status + ' ' + JSON.stringify(put.data).slice(0, 160));
     settings.lastBackup = Date.now();
-    settings.lastBackupOk = `${ownNews.length} khabren · ${Math.round((Date.now() - t0) / 100) / 10}s`;
+    settings.lastBackupOk = `${backupManualNews.length} manual khabren (auto posts excluded) · ${Math.round((Date.now() - t0) / 100) / 10}s`;
     settings.lastBackupErr = '';
     saveSettings(true);
+    cloudBootHealthy = true;
+    cloudBootComplete = true;
     console.log('[cloud] backup OK —', settings.lastBackupOk);
     return true;
   } catch (e) {
@@ -3860,30 +4133,46 @@ async function cloudSave(force = false) {
 }
 
 async function cloudLoad() {
-  if (!ghReady()) return false;
-  if (!ownNewsSafeToWrite || !settingsSafeToWrite || !analyticsSafeToWrite) return false;
+  cloudLoadStatus = 'checking';
+  if (!ghReady()) { cloudLoadStatus = 'not-configured'; return false; }
+  if (!ownNewsSafeToWrite || !settingsSafeToWrite || !analyticsSafeToWrite) { cloudLoadStatus = 'unsafe-local-store'; return false; }
   const repoName = String(settings.ghRepo || '').trim();
   const contentPath = String(settings.ghPath || '').trim();
   try {
-    if (!await verifyPrivateGitHubRepo(repoName)) return false;
+    if (!await verifyPrivateGitHubRepo(repoName)) { cloudLoadStatus = 'privacy-not-verified'; return false; }
     if (!ghReady() || String(settings.ghRepo || '').trim() !== repoName ||
-        String(settings.ghPath || '').trim() !== contentPath) return false;
+        String(settings.ghPath || '').trim() !== contentPath) { cloudLoadStatus = 'configuration-changed'; return false; }
     const pathName = '/repos/' + repoName + '/contents/' + contentPath + '?ref=main';
     const r = await ghRequest(pathName, { method: 'GET' });
-    if (!r.ok || !r.data || !r.data.content) return false;
+    if (!r.ok || !r.data || !r.data.content) {
+      cloudLoadStatus = r.status === 404 ? 'missing' : 'unavailable';
+      return false;
+    }
     const data = JSON.parse(unb64(r.data.content));
     if (Array.isArray(data.ownNews) && data.ownNews.length) {
       const previous = ownNews;
-      const merged = privateData.mergeNewsById(ownNews, data.ownNews);
+      const backupAutoCount = data.ownNews.filter((item) => autoNewsRetention.isAutomaticNews(item)).length;
+      if (backupAutoCount) pendingRemoteAutoNewsCleanup = true;
+      const backupManualNews = data.ownNews.filter((item) => !autoNewsRetention.isAutomaticNews(item));
+      const merged = privateData.mergeNewsById(ownNews, backupManualNews);
       ownNews = merged.items;
-      if (!saveOwn()) { ownNews = previous; return false; }
-      console.log(`[cloud] restore — ${merged.added} khabren wapas mili (total ${ownNews.length})`);
+      if (!saveOwn()) { ownNews = previous; cloudLoadStatus = 'local-news-save-failed'; return false; }
+      console.log(`[cloud] restore — ${merged.added} manual story(s) merged (total ${ownNews.length}); ${backupAutoCount} bot story bodies skipped`);
+    }
+    if (data.autoNewsState && typeof data.autoNewsState === 'object') {
+      const previousState = autoNewsState;
+      autoNewsState = autoNewsPublisher.mergeStateHistory([autoNewsState, data.autoNewsState]);
+      if (!saveOwn()) { autoNewsState = previousState; cloudLoadStatus = 'local-state-save-failed'; return false; }
+    }
+    if (Array.isArray(data.autoNewsSources)) {
+      const mergedSources = mergeAutoNewsSources(data.autoNewsSources);
+      if (!saveAutoNewsSources(mergedSources)) { cloudLoadStatus = 'local-source-save-failed'; return false; }
     }
     if (data.settings && typeof data.settings === 'object') {
       const previousSettings = settings;
       const keepToken = settings.ghToken;
       settings = { ...data.settings, ...settings, ghToken: keepToken };
-      if (!saveSettings(true)) { settings = previousSettings; return false; }
+      if (!saveSettings(true)) { settings = previousSettings; cloudLoadStatus = 'local-settings-save-failed'; return false; }
     }
     if (data.analytics && data.analytics.days) {
       // analytics merge — purana + naya
@@ -3900,20 +4189,37 @@ async function cloudLoad() {
       saveJson(ANALYTICS_FILE, analytics);
       console.log('[cloud] analytics merge ho gaya');
     }
+    cloudLoadStatus = 'loaded';
+    cloudBootHealthy = true;
+    cloudBootComplete = true;
     return true;
   } catch (e) {
+    cloudLoadStatus = 'error';
     console.log('[cloud] restore fail —', e.message);
     return false;
   }
 }
 
-// boot par cloud se wapas laao
+// boot par cloud se wapas laao; only the explicit first-run 404 may create a seed backup.
 async function bootCloud() {
+  cloudBootComplete = false;
   if (!ghReady()) {
+    cloudLoadStatus = 'not-configured';
+    cloudBootHealthy = false;
+    cloudBootComplete = true;
     console.log('[cloud] token nahi hai — abhi local backup par chal raha hai');
-    return;
+    return false;
   }
-  await cloudLoad();
+  const loaded = await cloudLoad();
+  if (loaded) return true;
+  if (cloudLoadStatus === 'missing' && settings.autoBackup === '1') {
+    cloudBootHealthy = await cloudSave(true);
+    cloudBootComplete = true;
+    return cloudBootHealthy;
+  }
+  cloudBootHealthy = false;
+  cloudBootComplete = true;
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -4135,7 +4441,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/news') { trackView(req, p); return sendJson(res, 200, listResponse(url.searchParams)); }
     if (p === '/api/meta') {
       return sendJson(res, 200, {
-        lastUpdated, total: allArticles().length, ownCount: ownNews.length, feedStats,
+        lastUpdated, total: allArticles().length, ownCount: autoNewsRetention.filterExpiredAutomaticNews(ownNews).items.length, feedStats,
         categories: CATEGORIES, sources: [],
         refreshMinutes: REFRESH_MS / 60000, siteName: SITE_NAME, siteUrl: SITE_URL,
         trending: trendingList(12).map((a) => ({ id: a.id, title: a.title })),
@@ -4210,6 +4516,24 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, {
         storage: await thumbnailStorageStatus(),
         dataWriteSafe: ownNewsSafeToWrite && settingsSafeToWrite && analyticsSafeToWrite,
+        automaticNewsRetention: {
+          days: autoNewsRetention.AUTO_NEWS_RETENTION_MS / (24 * 60 * 60 * 1000),
+          manualStoriesExpire: false,
+          lastRun: autoNewsRetentionStatus.lastRun,
+          lastRemoved: autoNewsRetentionStatus.removed,
+          localCleanupOk: autoNewsRetentionStatus.localCleanupOk,
+          remoteCleanup: autoNewsRetentionStatus.remoteCleanup,
+          remoteHistoryPurged: false,
+          remoteHistoryNote: 'Current backup payload only; this app cannot purge older Git commits or unverified remote copies.',
+        },
+        dataPersistence: {
+          operatorAttested: persistentStorageAttested(),
+          privateRemoteBackupConfigured: privateRemoteBackupConfigured(),
+          remoteBackupReady: cloudBootComplete && cloudBootHealthy,
+          automaticPublishingSafe: durableAutoNewsStorageReady(),
+          localSnapshots: true,
+          durabilityVerified: false,
+        },
         settingsWriteSafe: settingsSafeToWrite,
         translationEnabled: AUTO_TRANSLATION_ENABLED,
         translationReady,
@@ -4293,12 +4617,67 @@ const server = http.createServer(async (req, res) => {
       }
       if (p === '/admin/auto') {
         const list = autoToday();
+        const status = autoNewsStatus();
         return sendJson(res, 200, {
-          auto: AUTO_NEWS_ENABLED && settings.autoNews !== '0',
-          publishedToday: list.filter((x) => x.published).length,
+          ...status,
+          auto: status.enabled,
+          publishedToday: status.todayPublished,
           total: list.length,
           slots: list,
+          legacyTemplateSlots: list,
         });
+      }
+      if (p === '/admin/auto/toggle' && req.method === 'POST') {
+        const requested = parseForm(await readBody(req));
+        if (requested.enabled === '1' && autoPublishLockReason()) {
+          res.writeHead(302, { Location: '/admin?err=auto-not-ready#autoNewsPanel' });
+          return res.end();
+        }
+        if (requested.enabled !== '1' && !settingsSafeToWrite) {
+          res.writeHead(302, { Location: '/admin?err=settings#autoNewsPanel' });
+          return res.end();
+        }
+        if (AUTO_RSS_PUBLISH_ENV_ENABLED) { res.writeHead(302, { Location: '/admin?err=auto-env' }); return res.end(); }
+        if (!settingsSafeToWrite) { res.writeHead(302, { Location: '/admin?err=settings' }); return res.end(); }
+        const f = requested;
+        const previous = settings.autoRssEnabled;
+        settings.autoRssEnabled = f.enabled === '1' ? '1' : '0';
+        if (!saveSettings()) {
+          settings.autoRssEnabled = previous;
+          res.writeHead(302, { Location: '/admin?err=settings' });
+          return res.end();
+        }
+        res.writeHead(302, { Location: '/admin?ok=' + (settings.autoRssEnabled === '1' ? 'auto-enabled' : 'auto-paused') + '#autoNewsPanel' });
+        return res.end();
+      }
+      if (p === '/admin/auto/run' && req.method === 'POST') {
+        const result = await runAutoNewsCycle();
+        const location = result.ok
+          ? '/admin?ok=auto-run-' + Math.min(99, Number(result.published) || 0) + '#autoNewsPanel'
+          : result.error === 'AUTO_PUBLISH_NOT_READY'
+            ? '/admin?err=auto-not-ready#autoNewsPanel'
+            : `/admin?err=${result.disabled ? 'auto-off' : result.error === 'DURABLE_STORAGE_REQUIRED' ? 'auto-storage' : result.error === 'NEWS_STORE_UNSAFE' ? 'save' : 'auto-run'}#autoNewsPanel`;
+        res.writeHead(302, { Location: location });
+        return res.end();
+      }
+      if (p === '/admin/auto/sources/add' && req.method === 'POST') {
+        if (!autoNewsSourcesSafeToWrite) { res.writeHead(302, { Location: '/admin?err=source-store#autoNewsPanel' }); return res.end(); }
+        const f = parseForm(await readBody(req));
+        const rawState = String(f.state || '').trim();
+        const state = rawState ? normalizeState(rawState) : '';
+        const category = categoryFromInput(f.category || 'rajya');
+        if (rawState && !state || !category) { res.writeHead(302, { Location: '/admin?err=source-config#autoNewsPanel' }); return res.end(); }
+        try {
+          const next = mergeAutoNewsSources([{ label: f.label, url: f.url, state, category }]);
+          if (next.length === extraAutoNewsFeeds.length) { res.writeHead(302, { Location: '/admin?err=source-duplicate#autoNewsPanel' }); return res.end(); }
+          if (!saveAutoNewsSources(next)) { res.writeHead(302, { Location: '/admin?err=source-store#autoNewsPanel' }); return res.end(); }
+          res.writeHead(302, { Location: '/admin?ok=source-added#autoNewsPanel' });
+          return res.end();
+        } catch (error) {
+          console.warn('[auto-news] rejected Admin source:', String(error && error.message || error));
+          res.writeHead(302, { Location: '/admin?err=source-config#autoNewsPanel' });
+          return res.end();
+        }
       }
       if (p === '/admin/autofill') {
         // aaj ke saare 8 slot turant bhardo (test ke liye)
@@ -4324,8 +4703,9 @@ const server = http.createServer(async (req, res) => {
       }
       if (p === '/admin/backup') {
         if (!ownNewsSafeToWrite || !settingsSafeToWrite || !analyticsSafeToWrite) return sendJson(res, 503, { ok:false, error:'BACKUP_REFUSED_UNREADABLE_DATA' });
-        // Full manual export is only allowed when all primary JSON stores are healthy.
-        const dump = { at: Date.now(), ownNews, settings: { ...settings, ghToken: '' }, analytics };
+        // Export only manual stories. This payload omission does not erase older GitHub commit history.
+        const manualNewsExport = ownNews.filter((item) => !autoNewsRetention.isAutomaticNews(item));
+        const dump = { at: Date.now(), ownNews: manualNewsExport, autoNewsState, autoNewsSources: extraAutoNewsFeeds, settings: { ...settings, ghToken: '' }, analytics };
         res.writeHead(200, {
           'Content-Type': 'application/json; charset=utf-8',
           'Content-Disposition': 'attachment; filename="news-uddan-backup.json"',
@@ -4342,9 +4722,19 @@ const server = http.createServer(async (req, res) => {
           if (data.analytics && typeof data.analytics === 'object' && data.analytics.days && typeof data.analytics.days === 'object' && !Array.isArray(data.analytics.days) && !analyticsSafeToWrite) throw new Error('ANALYTICS_SAVE_REFUSED');
           if (Array.isArray(data.ownNews)) {
             const previous = ownNews;
-            const merged = privateData.mergeNewsById(ownNews, data.ownNews);
+            const restoreManualNews = data.ownNews.filter((item) => !autoNewsRetention.isAutomaticNews(item));
+            const merged = privateData.mergeNewsById(ownNews, restoreManualNews);
             ownNews = merged.items;
             if (!saveOwn()) { ownNews = previous; throw new Error('NEWS_SAVE_REFUSED'); }
+          }
+          if (data.autoNewsState && typeof data.autoNewsState === 'object') {
+            const previousState = autoNewsState;
+            autoNewsState = autoNewsPublisher.mergeStateHistory([autoNewsState, data.autoNewsState]);
+            if (!saveOwn()) { autoNewsState = previousState; throw new Error('NEWS_SAVE_REFUSED'); }
+          }
+          if (Array.isArray(data.autoNewsSources)) {
+            const mergedSources = mergeAutoNewsSources(data.autoNewsSources);
+            if (!saveAutoNewsSources(mergedSources)) throw new Error('AUTO_NEWS_SOURCES_SAVE_REFUSED');
           }
           if (data.settings && typeof data.settings === 'object' && !Array.isArray(data.settings)) {
             const previousSettings = settings;
@@ -4426,6 +4816,7 @@ const server = http.createServer(async (req, res) => {
         try {
           const localized = await localizeStoryForReaders(title, desc, existing);
           const updated = await makeOwnStory({ title, desc, category, state, image, existing, localized, allowUnclassified: true });
+          updated.manuallyEdited = true;
           ownNews[index] = updated;
           if (!saveOwn()) { ownNews[index] = existing; throw new Error('NEWS_SAVE_REFUSED'); }
           res.writeHead(302, { Location: '/admin?ok=1' });
@@ -4446,8 +4837,37 @@ const server = http.createServer(async (req, res) => {
         return res.end();
       }
       if (p === '/admin/delete' && req.method === 'POST') {
-        // Article deletion is deliberately disabled; use the explicit edit flow instead.
-        res.writeHead(302, { Location: '/admin?err=delete-disabled' });
+        const f = parseForm(await readBody(req));
+        const index = ownNews.findIndex((a) => String(a.id) === String(f.id || ''));
+        if (index < 0) { res.writeHead(302, { Location: '/admin?err=story-missing' }); return res.end(); }
+        const previous = ownNews[index];
+        if (previous.hidden) { res.writeHead(302, { Location: '/admin?ok=archived#ownNewsCard' }); return res.end(); }
+        ownNews[index] = { ...previous, hidden: true, hiddenAt: Date.now(), hiddenByAdmin: true };
+        if (!saveOwn()) {
+          ownNews[index] = previous;
+          res.writeHead(302, { Location: '/admin?err=save#ownNewsCard' });
+          return res.end();
+        }
+        res.writeHead(302, { Location: '/admin?ok=archived#ownNewsCard' });
+        return res.end();
+      }
+      if (p === '/admin/restore-story' && req.method === 'POST') {
+        const f = parseForm(await readBody(req));
+        const index = ownNews.findIndex((a) => String(a.id) === String(f.id || ''));
+        if (index < 0) { res.writeHead(302, { Location: '/admin?err=story-missing#ownNewsCard' }); return res.end(); }
+        const previous = ownNews[index];
+        if (!previous.hidden) { res.writeHead(302, { Location: '/admin?ok=restored#ownNewsCard' }); return res.end(); }
+        const restored = { ...previous };
+        delete restored.hidden;
+        delete restored.hiddenAt;
+        delete restored.hiddenByAdmin;
+        ownNews[index] = restored;
+        if (!saveOwn()) {
+          ownNews[index] = previous;
+          res.writeHead(302, { Location: '/admin?err=save#ownNewsCard' });
+          return res.end();
+        }
+        res.writeHead(302, { Location: '/admin?ok=restored#ownNewsCard' });
         return res.end();
       }
       if (p === '/admin/ads' && req.method === 'POST') {
@@ -4852,10 +5272,10 @@ ${settings.adsenseHead || ''}
   function cardHtml(a){return '<a class="card" href="/news/'+encodeURIComponent(a.id)+'" data-id="'+esc(a.id)+'">'+
     '<div class="thumb">'+imgTag(a)+"</div>"+
     '<div class="in">'+
-      '<span class="tag'+(a.own?" own":(a.wire?" wire":""))+'">'+(a.own?"⭐ आपकी खबर":(a.wire?"📰 ब्रीफ":esc(articleCatLabel(a))))+"</span>"+
+      '<span class="tag'+(a.own?" own":(a.wire?" wire":""))+'">'+(a.own?"⭐ आपकी खबर":(a.wire?"📰 RSS":esc(articleCatLabel(a))))+"</span>"+
       "<h3>"+esc(a.title)+"</h3>"+
-      (a.desc?"<p>"+esc(a.desc)+"</p>":"")+
-      '<div class="foot"><span>'+esc(a.own?"⭐ News Uddan":articleCatLabel(a))+"</span><span>"+timeAgo(a.ts)+"</span></div>"+
+      (a.desc?"<p>"+esc(a.desc)+"</p>":"")+ 
+      '<div class="foot"><span>'+esc(a.own?"⭐ News Uddan":(a.wire?(a.sourceName||"RSS स्रोत"):articleCatLabel(a)))+"</span><span>"+timeAgo(a.ts)+"</span></div>"+
     "</div></a>"}
 
   function renderHero(list){
@@ -4863,12 +5283,12 @@ ${settings.adsenseHead || ''}
     if(state.category||state.q){heroArea.innerHTML="";return}
     var main=list[0],side=list.slice(1,4);
     var sideHtml=side.map(function(a){return '<a class="side-card" href="/news/'+encodeURIComponent(a.id)+'" data-id="'+esc(a.id)+'">'+
-      '<div class="thumb">'+imgTag(a)+"</div><div><h3>"+esc(a.title)+'</h3><div class="src">'+esc(a.own?"⭐ News Uddan":articleCatLabel(a))+"</div></div></a>"}).join("");
+      '<div class="thumb">'+imgTag(a)+"</div><div><h3>"+esc(a.title)+'</h3><div class="src">'+esc(a.own?"⭐ News Uddan":(a.wire?(a.sourceName||"RSS स्रोत"):articleCatLabel(a)))+"</div></div></a>"}).join("");
     heroArea.innerHTML='<div class="grid-2"><a class="hero" href="/news/'+encodeURIComponent(main.id)+'" data-id="'+esc(main.id)+'">'+
       imgTag(main)+'<div class="veil"></div><div class="body">'+
-        '<span class="pill'+(main.own?" own":"")+'">'+(main.own?"⭐ आपकी खबर":"ब्रेकिंग")+"</span>"+
-        "<h2>"+esc(main.title)+"</h2>"+(main.desc?"<p>"+esc(main.desc)+"</p>":"")+
-        '<div class="meta"><span>'+esc(main.own?"⭐ News Uddan":catLabel(main.category))+"</span>·<span>"+timeAgo(main.ts)+"</span></div>"+
+        '<span class="pill'+(main.own?" own":"")+'">'+(main.own?"⭐ आपकी खबर":(main.wire?"📰 RSS":"ब्रेकिंग"))+"</span>"+
+        "<h2>"+esc(main.title)+"</h2>"+(main.desc?"<p>"+esc(main.desc)+"</p>":"")+ 
+        '<div class="meta"><span>'+esc(main.own?"⭐ News Uddan":(main.wire?(main.sourceName||"RSS स्रोत"):catLabel(main.category)))+"</span>·<span>"+timeAgo(main.ts)+"</span></div>"+
       "</div></a>"+'<div class="side">'+sideHtml+"</div></div>"}
 
   function renderCards(list,append){var html=list.map(cardHtml).join("");
@@ -4901,10 +5321,10 @@ ${settings.adsenseHead || ''}
     img.style.minHeight="";
     if(a.image){img.style.display="";img.src=proxyImg(a.image);img.alt=a.title}
     else{img.style.display="none";fallback.hidden=false}
-    $("mTag").textContent=a.own?"⭐ आपकी खबर":articleCatLabel(a);
+    $("mTag").textContent=a.own?"⭐ आपकी खबर":(a.wire?"📰 RSS":articleCatLabel(a));
     $("mTag").className="pill"+(a.own?" own":"");
     $("mTitle").textContent=a.title||"";
-    $("mMeta").textContent=(a.own?"⭐ News Uddan":articleCatLabel(a))+" · "+timeAgo(a.ts);
+    $("mMeta").textContent=(a.own?"⭐ News Uddan":(a.wire?(a.sourceName||"RSS स्रोत"):articleCatLabel(a)))+" · "+timeAgo(a.ts);
     $("mDesc").innerHTML=renderDesc(a.desc);
     var pageUrl=location.origin+"/news/"+encodeURIComponent(a.id);
     var mLink=$("mLink");
@@ -5018,7 +5438,10 @@ server.listen(PORT, '0.0.0.0', () => {
   // pehle GitHub se data wapas laao (redeploy ke baad khabren na khoyein)
   // pehle GitHub se data wapas laao, phir desk khabren, phir feeds
   bootCloud()
-    .then(() => { try { seedDailyDesk(); } catch (e) {} })
+    .then(async () => {
+      await purgeExpiredAutomaticNews();
+      if (autoRssEnabled()) return runAutoNewsCycle();
+    })
     .catch(() => {})
     .finally(() => {
       refreshAll();
@@ -5040,9 +5463,12 @@ server.listen(PORT, '0.0.0.0', () => {
       if (workerTimer.unref) workerTimer.unref();
     });
 
+  // Bot-post expiry runs hourly; manual stories are never auto-deleted.
+  const retentionTimer = setInterval(() => { purgeExpiredAutomaticNews().catch((error) => console.error('[auto-news-retention] sweep failed:', error.message)); }, 60 * 60 * 1000);
+  if (retentionTimer.unref) retentionTimer.unref();
   // har 30 min me cloud backup (agla backup)
   setInterval(() => { cloudSave(); }, 30 * 60 * 1000);
-  // har 15 min me desk khabren
-  setInterval(() => { try { seedDailyDesk(); } catch (e) {} }, 15 * 60 * 1000);
+  // Source-backed news only. Duplicate prevention state is committed durably before publish.
+  setInterval(() => { if (autoRssEnabled()) runAutoNewsCycle(); }, AUTO_RSS_POLL_MS);
   setInterval(refreshAll, REFRESH_MS);
 });

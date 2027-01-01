@@ -13,7 +13,7 @@ const dataDir = path.join(scratch, 'data');
 fs.mkdirSync(dataDir, { recursive: true });
 fs.writeFileSync(path.join(dataDir, 'own-news.json'), JSON.stringify({ items: [] }));
 const settingsFile = path.join(dataDir, 'settings.json');
-const settingsBytes = JSON.stringify({ autoNews: '0', adTop: 'preserve-ad-setting' });
+const settingsBytes = JSON.stringify({ autoNews: '1', autoRssEnabled: '1', adTop: 'preserve-ad-setting' });
 fs.writeFileSync(settingsFile, settingsBytes);
 fs.writeFileSync(path.join(dataDir, 'analytics.json'), JSON.stringify({ totalViews: 0, days: {}, since: Date.now() }));
 
@@ -28,8 +28,8 @@ test.before(async () => {
     PORT: '0', NODE_ENV: 'test', ADMIN_PASS: 'auto-workflow-test-password',
     DATA_DIR: dataDir, PRIVATE_BACKUP_DIR: path.join(dataDir, '.private-backups'),
     SITE_URL: 'http://127.0.0.1', NEWS_UDDAN_TEST_MODE: '1',
-    // Deliberately unset both publisher env flags to verify V3's force-on default.
-    AUTO_PUBLISH_ENABLED: '0', AUTO_TRANSLATION_ENABLED: '0',
+    // Old auto-on settings and RSS env flags must not bypass source/provider approval gates.
+    AUTO_PUBLISH_ENABLED: '0', AUTO_RSS_PUBLISH_ENABLED: '1', AUTO_RSS_SOURCE_MAP_APPROVED: '1', AUTO_TRANSLATION_ENABLED: '0',
     TELEGRAM_ENABLED: '0', ON_DEMAND_VIDEO_ENABLED: '0', MEDIA_ENABLED: '0', MEDIA_EPHEMERAL_THUMBNAILS: '0', R2_MEDIA_ENABLED: '0',
   };
   child = spawn(process.execPath, [path.join(root, 'server.js')], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -70,28 +70,46 @@ function adminFetch(urlPath, options = {}) {
   });
 }
 
-test('V3 autopost force-on overrides old autoNews=0 in memory and publishes due slots without rewriting ad settings', async () => {
+test('legacy daily templates stay off and cannot re-upload the same fixed article after a couple of days', async () => {
   const adminPage = await adminFetch('/admin');
   assert.equal(adminPage.status, 200);
-  assert.match(await adminPage.text(), /<option value="1" selected>चालू — template लेख, verified current headlines नहीं<\/option>/);
+  const html = await adminPage.text();
+  assert.match(html, /पुराना 8-slot template auto-publisher/);
+  assert.match(html, /बंद है/);
+  assert.doesNotMatch(html, /AUTO_NEWS_FORCE_ON=1/);
 
   const statusResponse = await adminFetch('/admin/auto');
   assert.equal(statusResponse.status, 200);
   const status = await statusResponse.json();
-  assert.equal(status.auto, true);
-  assert.equal(status.total, 8);
-  const due = status.slots.filter((slot) => slot.due).length;
-  assert.ok(due >= 0 && due <= 8);
+  assert.equal(status.auto, false);
+  assert.equal(status.autoPublishHardDisabled, true);
+  assert.equal(status.aiContentGeneratorReady, false);
+  assert.equal(status.sourceMapApprovalAttested, true);
+  assert.equal(status.sourceMapApproved, false);
+  assert.equal(status.sourceApprovalManifestReady, false);
+  assert.deepEqual(status.missingApprovalFeedIds, ['pib-hindi']);
+  assert.equal(status.autoPublishLockReason, 'source-map-invalid-or-unapproved');
+  assert.equal(status.legacyTemplatesEnabled, false);
+  assert.equal(status.total, 0);
+  assert.deepEqual(status.slots, []);
+  assert.deepEqual(status.legacyTemplateSlots, []);
+
+  const enable = await adminFetch('/admin/auto/toggle', {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ enabled: '1' }),
+  });
+  assert.equal(enable.headers.get('location'), '/admin?err=auto-not-ready#autoNewsPanel');
+  const run = await adminFetch('/admin/auto/run', { method: 'POST' });
+  assert.equal(run.headers.get('location'), '/admin?err=auto-not-ready#autoNewsPanel');
 
   const fill = await adminFetch('/admin/autofill');
-  assert.match(fill.headers.get('location'), new RegExp(`ok=auto${due}$`));
+  assert.equal(fill.headers.get('location'), '/admin?ok=auto0');
   const saved = JSON.parse(fs.readFileSync(path.join(dataDir, 'own-news.json'), 'utf8')).items;
-  assert.equal(saved.length, due);
-  assert.ok(saved.every((article) => article.auto === true));
+  assert.equal(saved.length, 0);
 
   const secondFill = await adminFetch('/admin/autofill');
-  assert.match(secondFill.headers.get('location'), /ok=auto0$/);
+  assert.equal(secondFill.headers.get('location'), '/admin?ok=auto0');
   const afterRetry = JSON.parse(fs.readFileSync(path.join(dataDir, 'own-news.json'), 'utf8')).items;
-  assert.equal(afterRetry.length, due);
-  assert.equal(fs.readFileSync(settingsFile, 'utf8'), settingsBytes, 'auto-pilot must not rewrite ad settings');
+  assert.equal(afterRetry.length, 0);
+  assert.equal(fs.readFileSync(settingsFile, 'utf8'), settingsBytes, 'legacy auto-pilot must not rewrite saved ad settings');
 });

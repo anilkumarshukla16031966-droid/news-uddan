@@ -1,22 +1,37 @@
-# News Uddan — Admin Workflow v3
+# News Uddan — 17-feed RSS wire bundle
 
-This is a separate, non-deployed working copy for the simplified Admin, story search/edit, manual thumbnail URL/file controls, the bundled Kapil thumbnail preset, optional category/state fields (no defaults), optional private Cloudflare R2 thumbnail backend (OFF until credentials are configured), original-plus-Hindi localization, private data safeguards, and explicitly commanded Telegram workflow.
+This is a **new, isolated project copy** prepared for review and upload. The original working folder was not modified during packaging. This ZIP contains the tested RSS changes and the existing app; the ad-serving files were copied unchanged from the source working copy.
 
-## Start here
+## RSS wire scope
 
-- Hindi setup and safety guide: [`README-ADMIN-WORKFLOW-HI.md`](README-ADMIN-WORKFLOW-HI.md)
-- Environment template: [`.env.example`](.env.example)
-- Test report: [`QA-REPORT-ADMIN-V3.md`](QA-REPORT-ADMIN-V3.md)
+- 17 configured public RSS feeds, retaining Hindi and Lucknow/Uttar Pradesh coverage.
+- BusinessLine, Sportstar, and The Hindu entertainment replace the three previously failing Times of India endpoints.
+- RSS XML parsing handles CDATA, namespaces, case-insensitive tags, and alternate title/description tags.
+- The public news wire shows publisher-backed headlines, RSS snippets, and source links. It is separate from saved `ownNews` articles.
+- A three-minute refresh interval means **check feeds every three minutes**, not that a new story is promised each cycle. Duplicate or unchanged publisher items do not become fresh stories; there is no fixed-template filler.
+- Automatic stories retain the seven-day expiry policy. Manual/Admin and manually edited stories are not automatically expired.
 
-Older feature notes and QA reports are historical snapshots; this README, `README-ADMIN-WORKFLOW-HI.md`, `DEPLOY.md`, and `QA-REPORT-ADMIN-V3.md` are authoritative for this build.
+## Verification recorded for this bundle
 
-## Important status
+- `npm test`: **79 passed, 0 failed**.
+- `node --check`: **40 root JavaScript files passed**.
+- Isolated app smoke test: **17/17 configured feeds** returned and parsed at the time of testing.
 
-- No live News Uddan data was edited and this project has not been deployed.
-- The requested 8-slot prewritten-template publisher is ON in V3 (`AUTO_NEWS_FORCE_ON=1`); it is not a current-headline feed and Render Free may sleep. It turns the preference on in memory without rewriting ad settings. Temporary local thumbnail uploads are ON (photos may vanish on restart/redeploy); R2, translation and video remain OFF until separately configured.
-- The included translation-provider file is a nonfunctional adapter template. Non-Hindi stories are not published without a working Hindi translation.
-- Telegram messages only publish after an allowlisted private account sends an explicit `/publish` (or `/video` for the separately gated silent-caption mode).
-- Persistent media cleanup is disabled until an operator verifies the actual mount/capacity and sets the explicit verification flag.
-- The ZIP contains project files under one top-level folder; it excludes runtime `data/`, settings, private backups, user uploads, credentials and live news. It includes the bundled compressed Kapil thumbnail asset.
+Publisher availability and feed contents can change; these are local QA results, not a production deployment or a guarantee that every publisher will always respond.
 
-This project has no external dependencies; Node.js 18 or newer is required.
+## Run and test
+
+Requires Node.js 18 or newer; the package has no external npm dependencies.
+
+```sh
+npm test
+npm start
+```
+
+Set any required credentials only in the hosting provider's private environment settings. `.env.example` is a template, not a credentials file. Runtime `data/`, live settings/news, credentials, and private backups are not included in this ZIP.
+
+## Upload/deploy notes
+
+See [`UPLOAD-TO-RENDER-HI.md`](UPLOAD-TO-RENDER-HI.md) for the Hindi Render/Git upload guide. Render's documented Web Service flow does not deploy a raw ZIP directly: extract it into a Git repository and deploy from the connected repository. The Render Blueprint was deliberately omitted so this package cannot accidentally create a staging service with unverified storage/environment settings.
+
+No production code or feed configuration has been deployed. A separately created Render service would be a separate site; it would not update the existing public site or its ads. Preserve the current production environment, persistent data mount, and ad configuration when planning any existing-service rollout.
