@@ -66,7 +66,7 @@ Render संदर्भ: [Persistent Disks](https://render.com/docs/disks) · 
 
 नई Amethi, Rajya और Krishi categories में कोई काल्पनिक खबर auto-create नहीं की गई। इन sections में वास्तविक report डालने से पहले तथ्य और source जाँचें; local reporting के लिए अपनी field notes/permission वाली फोटो इस्तेमाल करें।
 
-मौजूदा `auto-post.js` / daily template publisher इस patch में बदला नहीं गया है। उसकी generic template posts source-verified live reporting नहीं हैं; उन्हें वास्तविक घटना, सरकारी घोषणा या subsidy का प्रमाण न मानें। इस ZIP ने नई local/कृषि खबरें उस generator से नहीं बनाईं।
+इस V3 working copy में पुराना fixed-template/daily publisher बंद है; `/admin/autofill` अब कोई template story publish नहीं करता। Opt-in RSS automation केवल validated official `.gov.in`/`.nic.in` feeds से fresh items लेती है और deduplicate करती है। RSS bot posts 7 दिन बाद public/active news और parseable local private snapshots से expire होती हैं; manual और Admin-edited stories auto-expire नहीं होतीं। Autopost के लिए `DATA_DIR_PERSISTENT=1` operator-attested persistent `DATA_DIR` जरूरी है—यह स्वतंत्र verification नहीं। Historical GitHub commits/अन्य remote copies purge या verify नहीं हुईं, इसलिए “7 दिन बाद कहीं भी archive न रहे” की guarantee अभी सिद्ध नहीं है। Feed में नई item न हो तो wait करती है—इस branch में open-ended web/AI research fallback configured नहीं है। यह media-focused guide research-based posts या all-state coverage का दावा नहीं करती।
 
 ## Quick QA checklist
 
